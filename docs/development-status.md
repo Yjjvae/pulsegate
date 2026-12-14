@@ -2,7 +2,7 @@
 
 [面试故障复盘](interview-fixes.md)保留了 P1 与 P2 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**2026-12-14 · P0、P1 和 P2 前两项已分阶段提交。下一步是 PR 06，移除响应缓存。** PR 01 至 06 是[重构计划](refactoring-plan.md)中的任务编号。远端按[部署计划](pulsegate-remote-plan.md)独立验证，尚未部署。
+**2026-12-14 · P0、P1 和 P2 前两项已分阶段提交。下一步是 PR 06，移除响应缓存。** PR 01 至 06 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
 
 保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。最终代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
@@ -106,5 +106,5 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
   PULSEGATE_BIN="$PWD/build/release/app/pulsegate" tools/benchmark_proxy.sh
   ```
 
-- 远端现在可准备独立 Linux 检出、Debug 和 CTest。P0 工具在远端可用后，分别记录工具与被测源码 SHA，再在同一台机器复测 P0、P1。WSL2 与原生 Linux 分表。P0 的短连接零成功仅是故障证据，P3 性能对照优先用正确的 P1，另留 P2 数据。
+- 远端已完成独立 Linux 检出、Debug、CTest 和 P0、P1 同机复测。WSL2 与原生 Linux 分表。P0 的短连接零成功仅是故障证据，P3 性能对照优先用正确的 P1，另留 P2 数据。
 - 重构侧负责默认配置、Dockerfile、Compose、CI 与测试工具。部署侧维护独立实例、版本清单和实验结果。等 P2 移除旧字段、实现配置检查后再固定部署模板；P4 指标稳定后再固定仪表盘和告警。P5 之后按需验证分布式功能。
