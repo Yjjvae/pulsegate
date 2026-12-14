@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 
 namespace pulsegate::http {
 
@@ -33,6 +34,12 @@ class CircuitBreaker {
 
     [[nodiscard]] bool allowRequest(
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+    // Async callers retain the admission generation until completion.
+    enum class Outcome { Success, Failure, Neutral };
+    [[nodiscard]] std::optional<std::uint64_t> admit(
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+    void settle(std::uint64_t generation, Outcome outcome,
+                std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
     void recordSuccess();
     void recordFailure(
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
@@ -43,6 +50,8 @@ class CircuitBreaker {
     [[nodiscard]] CircuitState state() const;
 
    private:
+    void apply(Outcome outcome, std::chrono::steady_clock::time_point now);
+    std::uint64_t generation_{0};
     void open(std::chrono::steady_clock::time_point now) noexcept;
 
     CircuitBreakerLimits limits_;

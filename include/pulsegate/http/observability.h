@@ -35,6 +35,7 @@ struct RequestLog {
     std::size_t bytes_out{0};
     std::string upstream{};
     std::string cache_status{};
+    std::string outcome{};
 };
 
 // The caller only acquires a mutex long enough to append to a bounded queue.
@@ -122,7 +123,7 @@ class MetricsRegistry {
 
 class Observability {
    public:
-    explicit Observability(LoggerConfig config = {});
+    explicit Observability(LoggerConfig config = {}, AsyncLogger::Sink sink = {});
     [[nodiscard]] MetricsRegistry& metrics() noexcept;
     [[nodiscard]] AsyncLogger& logger() noexcept;
     [[nodiscard]] std::string renderPrometheus() const;

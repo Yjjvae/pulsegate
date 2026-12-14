@@ -177,10 +177,8 @@ class UpstreamPool : public std::enable_shared_from_this<UpstreamPool> {
         bool done{false};
     };
 
-    void completeWaiter(const std::shared_ptr<Waiter>& waiter, net::ErrorCode error,
-                        UpstreamLease lease);
-    void satisfyOneWaiter();
-    void discardAbandoned(std::shared_ptr<UpstreamConnectionRecord> connection);
+    void completeWaiter(std::shared_ptr<Waiter> waiter, net::ErrorCode error, UpstreamLease lease);
+    void returnLease(UpstreamLease lease, std::optional<DiscardReason> reason);
     void scheduleCleanup();
     void attachTransport(UpstreamLease& lease);
     net::asio::strand<net::asio::any_io_executor> strand_;

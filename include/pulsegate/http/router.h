@@ -38,6 +38,8 @@ struct RequestContext {
     std::string route_name{"unmatched"};
     std::string cache_status{"BYPASS"};
     std::shared_ptr<Observability> observability{};
+    std::string upstream{};
+    std::string proxy_outcome{};
 };
 
 using HttpHandler = std::function<net::Awaitable<HttpResponse>(RequestContext&, HttpRequest)>;
