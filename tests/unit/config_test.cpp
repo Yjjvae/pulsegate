@@ -50,21 +50,20 @@ server:
   max_connections: 32
   max_header_bytes: 16384
   max_body_bytes: 1048576
-  output_high_water_bytes: 4096
-  output_low_water_bytes: 2048
+global_rate_limit: {requests_per_second: 200, burst: 40, per_client: true}
 upstreams:
   - name: catalog
     endpoints: [127.0.0.1:9001, 127.0.0.1:9002]
     connect_timeout_ms: 300
     response_timeout_ms: 2000
     max_connections_per_endpoint: 4
-    pool_shards: 1
 routes:
   - path_prefix: /api/
     upstream: catalog
     rate_limit:
       requests_per_second: 100
       burst: 20
+      per_client: true
     cache:
       enabled: true
       ttl_ms: 1000
@@ -76,6 +75,55 @@ logging:
   format: json
 )yaml";
 
+TEST(ConfigLoaderTest, RejectsRemovedFieldsWithMigrationPaths) {
+    ConfigFile file{R"yaml(
+server: {output_high_water_bytes: 4096, output_low_water_bytes: 2048}
+upstreams:
+  - {name: catalog, endpoints: ["localhost:9001"], pool_shards: 1}
+)yaml"};
+    try {
+        (void)ConfigLoader{}.loadFromFile(file.path());
+        FAIL() << "obsolete settings were accepted";
+    } catch (const ConfigValidationError& error) {
+        const std::string message = error.what();
+        for (const auto path : {"server.output_high_water_bytes", "server.output_low_water_bytes",
+                                "upstreams[0].pool_shards"}) {
+            EXPECT_NE(message.find(path), std::string::npos);
+        }
+        EXPECT_NE(message.find("remove"), std::string::npos);
+    }
+}
+
+TEST(ConfigLoaderTest, RejectsInvalidLimitsBeforeRuntimeAssembly) {
+    ConfigFile file{R"yaml(
+server: {listen_host: bad-address, max_header_bytes: 65537, max_body_bytes: 16777217}
+global_rate_limit: {requests_per_second: .nan, burst: 0, per_client: nope}
+upstreams:
+  - name: demo
+    endpoints: ["demo:65536"]
+    response_timeout_ms: 0
+    max_connections_per_endpoint: 0
+routes:
+  - path_prefix: /proxy/
+    upstream: demo
+    rate_limit: {requests_per_second: .inf, burst: 1, per_client: bad}
+)yaml"};
+    try {
+        (void)ConfigLoader{}.loadFromFile(file.path());
+        FAIL() << "invalid configuration passed preflight";
+    } catch (const ConfigValidationError& error) {
+        const std::string message = error.what();
+        for (const auto path :
+             {"server.listen_host", "server.max_header_bytes", "server.max_body_bytes",
+              "global_rate_limit.requests_per_second", "global_rate_limit.burst",
+              "global_rate_limit.per_client", "upstreams[0].endpoints[0]",
+              "upstreams[0].response_timeout_ms", "upstreams[0].max_connections_per_endpoint",
+              "routes[0].rate_limit.requests_per_second", "routes[0].rate_limit.per_client"}) {
+            EXPECT_NE(message.find(path), std::string::npos) << path;
+        }
+    }
+}
+
 TEST(ConfigLoaderTest, LoadsTypedYamlAndAppliesDefaults) {
     ConfigFile file{std::string(kValidConfig)};
     const auto config = ConfigLoader{}.loadFromFile(file.path());
@@ -83,10 +131,14 @@ TEST(ConfigLoaderTest, LoadsTypedYamlAndAppliesDefaults) {
     EXPECT_EQ(config.server.listen_host, "127.0.0.1");
     EXPECT_EQ(config.server.listen_port, 8080U);
     EXPECT_EQ(config.server.io_threads, 2U);
+    ASSERT_TRUE(config.global_rate_limit);
+    EXPECT_TRUE(config.global_rate_limit->per_client);
+    EXPECT_EQ(config.global_rate_limit->requests_per_second, 200.0);
     ASSERT_EQ(config.upstreams.size(), 1U);
     EXPECT_EQ(config.upstreams.front().endpoints.size(), 2U);
     ASSERT_EQ(config.routes.size(), 1U);
     ASSERT_TRUE(config.routes.front().rate_limit);
+    EXPECT_TRUE(config.routes.front().rate_limit->per_client);
     EXPECT_EQ(config.routes.front().rate_limit->burst, 20.0);
     ASSERT_TRUE(config.routes.front().cache);
     EXPECT_EQ(config.routes.front().cache->ttl, std::chrono::seconds(1));
@@ -97,8 +149,7 @@ TEST(ConfigLoaderTest, ReturnsAllMeaningfulValidationErrors) {
     Config config;
     config.server.listen_port = 70000;
     config.server.io_threads = 0;
-    config.server.output_low_water_bytes = 8;
-    config.server.output_high_water_bytes = 4;
+    config.global_rate_limit = RateLimitConfig{};
     config.upstreams.push_back({.name = "orders", .endpoints = {{.host = "", .service = ""}}});
     config.routes.push_back(
         {.path_prefix = "relative", .upstream = "missing", .rate_limit = {}, .cache = {}});
@@ -108,7 +159,7 @@ TEST(ConfigLoaderTest, ReturnsAllMeaningfulValidationErrors) {
     for (const auto& error : errors) paths.push_back(error.path);
     EXPECT_NE(std::find(paths.begin(), paths.end(), "server.listen_port"), paths.end());
     EXPECT_NE(std::find(paths.begin(), paths.end(), "server.io_threads"), paths.end());
-    EXPECT_NE(std::find(paths.begin(), paths.end(), "server.output_low_water_bytes"), paths.end());
+    EXPECT_NE(std::find(paths.begin(), paths.end(), "global_rate_limit.burst"), paths.end());
     EXPECT_NE(std::find(paths.begin(), paths.end(), "routes[0].upstream"), paths.end());
     EXPECT_NE(std::find(paths.begin(), paths.end(), "routes[0].path_prefix"), paths.end());
 }
@@ -144,6 +195,17 @@ TEST(ConfigManagerTest, PublishesDynamicChangeButKeepsSnapshotOnStaticChange) {
     EXPECT_FALSE(second_result.published);
     EXPECT_EQ(second_result.restart_required, std::vector<std::string>{"server.listen_port"});
     EXPECT_EQ(manager->snapshot()->value.server.listen_port, 8080U);
+    auto changed = std::string(kValidConfig);
+    changed.replace(changed.find("per_client: true"), 16, "per_client: false");
+    file.write(changed);
+    std::promise<ConfigReloadResult> third;
+    manager->requestReload(
+        [&third](ConfigReloadResult result) { third.set_value(std::move(result)); });
+    const auto third_result = third.get_future().get();
+    EXPECT_FALSE(third_result.published);
+    EXPECT_EQ(third_result.restart_required, std::vector<std::string>{"global_rate_limit"});
+    EXPECT_TRUE(manager->snapshot()->value.global_rate_limit->per_client);
+    EXPECT_EQ(manager->snapshot()->value.logging.level, "debug");
     manager.reset();
     guard.reset();
     runner.join();

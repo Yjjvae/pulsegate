@@ -73,3 +73,11 @@ gtest_discover_tests(
   pulsegate_async_integration_tests
   DISCOVERY_MODE PRE_TEST
 )
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(
+  NAME ConfigCliTest
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/integration/config_cli_test.py"
+          "$<TARGET_FILE:pulsegate>"
+)
+set_tests_properties(ConfigCliTest PROPERTIES TIMEOUT 30)

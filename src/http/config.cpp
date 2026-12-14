@@ -3,13 +3,18 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <boost/asio/ip/address.hpp>
 #include <boost/asio/post.hpp>
+#include <charconv>
+#include <cmath>
 #include <exception>
 #include <limits>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
+
+#include "pulsegate/http/http_parser.h"
 
 namespace pulsegate::http {
 namespace {
@@ -24,6 +29,30 @@ void readScalar(const YAML::Node& object, std::string_view key, std::string path
     } catch (const YAML::Exception& error) {
         errors.push_back({std::move(path), error.msg});
     }
+}
+
+std::optional<RateLimitConfig> readRateLimit(const YAML::Node& node, const std::string& path,
+                                             std::vector<ConfigError>& errors) {
+    if (!node) return std::nullopt;
+    if (!node.IsMap()) {
+        errors.push_back({path, "must be a mapping"});
+        return std::nullopt;
+    }
+    RateLimitConfig limit;
+    readScalar(node, "requests_per_second", path + ".requests_per_second",
+               limit.requests_per_second, errors);
+    readScalar(node, "burst", path + ".burst", limit.burst, errors);
+    readScalar(node, "per_client", path + ".per_client", limit.per_client, errors);
+    return limit;
+}
+
+void validateRateLimit(const std::optional<RateLimitConfig>& limit, const std::string& path,
+                       std::vector<ConfigError>& errors) {
+    if (!limit) return;
+    if (!std::isfinite(limit->requests_per_second) || limit->requests_per_second <= 0)
+        errors.push_back({path + ".requests_per_second", "must be finite and positive"});
+    if (!std::isfinite(limit->burst) || limit->burst <= 0)
+        errors.push_back({path + ".burst", "must be finite and positive"});
 }
 
 std::chrono::milliseconds milliseconds(std::uint64_t value) {
@@ -117,12 +146,16 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
                        config.server.max_header_bytes, errors);
             readScalar(server, "max_body_bytes", "server.max_body_bytes",
                        config.server.max_body_bytes, errors);
-            readScalar(server, "output_high_water_bytes", "server.output_high_water_bytes",
-                       config.server.output_high_water_bytes, errors);
-            readScalar(server, "output_low_water_bytes", "server.output_low_water_bytes",
-                       config.server.output_low_water_bytes, errors);
+            for (const auto key : {"output_high_water_bytes", "output_low_water_bytes"}) {
+                if (server[key])
+                    errors.push_back({std::string("server.") + key,
+                                      "obsolete setting, remove this field (no replacement)"});
+            }
         }
     }
+
+    config.global_rate_limit =
+        readRateLimit(root["global_rate_limit"], "global_rate_limit", errors);
 
     if (const auto upstreams = root["upstreams"]) {
         if (!upstreams.IsSequence()) {
@@ -144,8 +177,10 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
                 readScalar(upstream, "max_connections_per_endpoint",
                            prefix + ".max_connections_per_endpoint",
                            parsed.proxy_limits.pool_limits.max_connections, errors);
-                readScalar(upstream, "pool_shards", prefix + ".pool_shards", parsed.pool_shards,
-                           errors);
+                if (upstream["pool_shards"])
+                    errors.push_back(
+                        {prefix + ".pool_shards",
+                         "obsolete setting, remove this field (one pool per endpoint)"});
                 parsed.proxy_limits.pool_limits.max_idle_connections =
                     std::min(parsed.proxy_limits.pool_limits.max_idle_connections,
                              parsed.proxy_limits.pool_limits.max_connections);
@@ -185,19 +220,8 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
                 readScalar(route, "path_prefix", prefix + ".path_prefix", parsed.path_prefix,
                            errors);
                 readScalar(route, "upstream", prefix + ".upstream", parsed.upstream, errors);
-                if (const auto limit = route["rate_limit"]) {
-                    if (!limit.IsMap()) {
-                        errors.push_back({prefix + ".rate_limit", "must be a mapping"});
-                    } else {
-                        RateLimitConfig rate;
-                        readScalar(limit, "requests_per_second",
-                                   prefix + ".rate_limit.requests_per_second",
-                                   rate.requests_per_second, errors);
-                        readScalar(limit, "burst", prefix + ".rate_limit.burst", rate.burst,
-                                   errors);
-                        parsed.rate_limit = rate;
-                    }
-                }
+                parsed.rate_limit =
+                    readRateLimit(route["rate_limit"], prefix + ".rate_limit", errors);
                 if (const auto cache = route["cache"]) {
                     if (!cache.IsMap()) {
                         errors.push_back({prefix + ".cache", "must be a mapping"});
@@ -245,8 +269,10 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
     const auto positive = [&errors](std::string path, auto value) {
         if (value == 0) errors.push_back({std::move(path), "must be positive"});
     };
-    if (config.server.listen_host.empty())
-        errors.push_back({"server.listen_host", "must not be empty"});
+    net::ErrorCode address_error;
+    (void)net::asio::ip::make_address(config.server.listen_host, address_error);
+    if (address_error) errors.push_back({"server.listen_host", "must be an IPv4 or IPv6 address"});
+    validateRateLimit(config.global_rate_limit, "global_rate_limit", errors);
     if (config.server.listen_port == 0 || config.server.listen_port > 65535) {
         errors.push_back({"server.listen_port", "must be between 1 and 65535"});
     }
@@ -254,17 +280,19 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
     positive("server.max_connections", config.server.max_connections);
     positive("server.max_header_bytes", config.server.max_header_bytes);
     positive("server.max_body_bytes", config.server.max_body_bytes);
-    if (config.server.max_body_bytes > 64U * 1024U * 1024U) {
-        errors.push_back({"server.max_body_bytes", "must not exceed 67108864"});
-    }
+    if (config.server.max_header_bytes > HttpParserLimits::kAbsoluteHeaderLimit)
+        errors.push_back(
+            {"server.max_header_bytes",
+             "must not exceed " + std::to_string(HttpParserLimits::kAbsoluteHeaderLimit)});
+    if (config.server.max_body_bytes > HttpParserLimits::kAbsoluteBodyLimit)
+        errors.push_back(
+            {"server.max_body_bytes",
+             "must not exceed " + std::to_string(HttpParserLimits::kAbsoluteBodyLimit)});
     if (config.server.idle_timeout <= std::chrono::milliseconds::zero() ||
         config.server.header_timeout <= std::chrono::milliseconds::zero() ||
         config.server.body_timeout <= std::chrono::milliseconds::zero() ||
         config.server.graceful_shutdown <= std::chrono::milliseconds::zero()) {
         errors.push_back({"server", "timeout values must be positive"});
-    }
-    if (config.server.output_low_water_bytes >= config.server.output_high_water_bytes) {
-        errors.push_back({"server.output_low_water_bytes", "must be lower than high water"});
     }
     if (config.logging.level != "trace" && config.logging.level != "debug" &&
         config.logging.level != "info" && config.logging.level != "warn" &&
@@ -286,16 +314,24 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
         }
         if (upstream.endpoints.empty())
             errors.push_back({prefix + ".endpoints", "must not be empty"});
-        positive(prefix + ".pool_shards", upstream.pool_shards);
+        positive(prefix + ".max_connections_per_endpoint",
+                 upstream.proxy_limits.pool_limits.max_connections);
+        if (upstream.proxy_limits.connect_timeout.count() <= 0)
+            errors.push_back({prefix + ".connect_timeout_ms", "must be positive"});
+        if (upstream.proxy_limits.response_timeout.count() <= 0)
+            errors.push_back({prefix + ".response_timeout_ms", "must be positive"});
         std::set<std::string> endpoints;
         for (std::size_t endpoint_index = 0; endpoint_index < upstream.endpoints.size();
              ++endpoint_index) {
             const auto& endpoint = upstream.endpoints[endpoint_index];
             const auto endpoint_path =
                 prefix + ".endpoints[" + std::to_string(endpoint_index) + "]";
-            if (endpoint.host.empty() || endpoint.service.empty()) {
-                errors.push_back({endpoint_path, "host and port must not be empty"});
-            }
+            std::uint16_t port{};
+            const auto* end = endpoint.service.data() + endpoint.service.size();
+            const auto parsed = std::from_chars(endpoint.service.data(), end, port);
+            if (endpoint.host.empty() || parsed.ec != std::errc{} || parsed.ptr != end || port == 0)
+                errors.push_back(
+                    {endpoint_path, "expected HOST:PORT with port between 1 and 65535"});
             if (!endpoints.insert(endpoint.host + ":" + endpoint.service).second) {
                 errors.push_back({endpoint_path, "must not duplicate an endpoint"});
             }
@@ -310,11 +346,7 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
         if (!names.contains(route.upstream)) {
             errors.push_back({prefix + ".upstream", "unknown upstream \"" + route.upstream + "\""});
         }
-        if (route.rate_limit &&
-            (route.rate_limit->requests_per_second <= 0.0 || route.rate_limit->burst <= 0.0)) {
-            errors.push_back(
-                {prefix + ".rate_limit", "requests_per_second and burst must be positive"});
-        }
+        validateRateLimit(route.rate_limit, prefix + ".rate_limit", errors);
         if (route.cache) {
             if (route.cache->ttl <= std::chrono::milliseconds::zero() ||
                 route.cache->max_entry_bytes == 0 || route.cache->max_bytes == 0 ||
@@ -402,9 +434,7 @@ std::vector<std::string> ConfigManager::staticChanges(const Config& before, cons
         before.server.body_timeout != after.server.body_timeout ||
         before.server.graceful_shutdown != after.server.graceful_shutdown ||
         before.server.max_header_bytes != after.server.max_header_bytes ||
-        before.server.max_body_bytes != after.server.max_body_bytes ||
-        before.server.output_high_water_bytes != after.server.output_high_water_bytes ||
-        before.server.output_low_water_bytes != after.server.output_low_water_bytes) {
+        before.server.max_body_bytes != after.server.max_body_bytes) {
         changes.push_back("server.limits");
     }
     const auto equal_rate = [](const std::optional<RateLimitConfig>& left,
@@ -416,6 +446,8 @@ std::vector<std::string> ConfigManager::staticChanges(const Config& before, cons
                left->shard_count == right->shard_count && left->max_keys == right->max_keys &&
                left->idle_ttl == right->idle_ttl;
     };
+    if (!equal_rate(before.global_rate_limit, after.global_rate_limit))
+        changes.push_back("global_rate_limit");
     const auto equal_cache = [](const std::optional<ResponseCacheConfig>& left,
                                 const std::optional<ResponseCacheConfig>& right) {
         if (left.has_value() != right.has_value()) return false;
@@ -438,8 +470,7 @@ std::vector<std::string> ConfigManager::staticChanges(const Config& before, cons
         }
     }
     const auto equal_upstream = [](const UpstreamConfig& left, const UpstreamConfig& right) {
-        if (left.name != right.name || left.pool_shards != right.pool_shards ||
-            left.endpoints.size() != right.endpoints.size()) {
+        if (left.name != right.name || left.endpoints.size() != right.endpoints.size()) {
             return false;
         }
         if (left.proxy_limits.connect_timeout != right.proxy_limits.connect_timeout ||

@@ -10,9 +10,7 @@ namespace pulsegate::http {
 namespace {
 
 constexpr std::size_t kAbsoluteRequestLineLimit = 16 * 1024;
-constexpr std::size_t kAbsoluteHeaderLimit = 64 * 1024;
 constexpr std::size_t kAbsoluteHeaderCountLimit = 256;
-constexpr std::size_t kAbsoluteBodyLimit = 16 * 1024 * 1024;
 
 std::string_view trimOptionalWhitespace(std::string_view value) noexcept {
     while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
@@ -41,9 +39,9 @@ HttpParser::HttpParser(HttpParserLimits limits) : limits_(limits) {
     if (limits_.max_request_line_bytes == 0 || limits_.max_header_bytes == 0 ||
         limits_.max_header_count == 0 || limits_.max_header_line_bytes == 0 ||
         limits_.max_body_bytes == 0 || limits_.max_request_line_bytes > kAbsoluteRequestLineLimit ||
-        limits_.max_header_bytes > kAbsoluteHeaderLimit ||
+        limits_.max_header_bytes > HttpParserLimits::kAbsoluteHeaderLimit ||
         limits_.max_header_count > kAbsoluteHeaderCountLimit ||
-        limits_.max_body_bytes > kAbsoluteBodyLimit) {
+        limits_.max_body_bytes > HttpParserLimits::kAbsoluteBodyLimit) {
         throw std::invalid_argument("HTTP parser limits are outside safe bounds");
     }
 }
