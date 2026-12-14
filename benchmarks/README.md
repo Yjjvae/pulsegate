@@ -17,3 +17,62 @@ tools/benchmark.sh --workers 1,2,4,8 --trials 3 \
 
 Set `WRK_BIN=/path/to/wrk` when `wrk` is not on `PATH`. Do not compare results
 from different machines, kernels, compiler versions, or server configurations.
+
+## Proxy baseline (P0)
+
+Run from the repository root on Linux. The proxy harness needs Bash, Go 1.20+
+(standard library only), CMake, a C++ toolchain, Git and util-linux. Go is only
+used by the benchmark. Python 3 runs the separate low-volume mock diagnostics.
+Use a fresh build directory after a checkout moves.
+
+```bash
+cmake -S . -B build/p0-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DPULSEGATE_BUILD_TESTS=OFF
+cmake --build build/p0-release --target pulsegate --parallel 5
+go test tools/proxy_load.go tools/proxy_load_test.go
+python3 tools/reproduce_proxy.py
+TRIALS=1 WARMUP=100ms DURATION=400ms tools/benchmark_proxy.sh
+tools/benchmark_proxy.sh
+```
+
+The last command runs 27 trials (allow about ten minutes). Use a **new**
+output directory for each run. The default is under benchmarks/results/.
+An explicit relative output directory is resolved from the project root.
+Use tools/benchmark_proxy.sh --help for overrides. PULSEGATE_BIN overrides the
+gateway executable for both scripts. Python diagnostics report observed
+outcomes rather than asserting that current P0 faults must persist.
+
+Each trial uses a fresh process with an in-process HTTP/1.1 fixture and
+closed-loop clients on loopback. Proxy trials launch a separate gateway.
+Traffic uses the same GET path, deterministic bytes, downstream keep-alive,
+no compression, no cache or rate limits, and disabled gateway access logs.
+The default run uses 100 clients, four workers, five seconds of warmup and
+15 seconds of measurement. Clients reconnect after warmup. Gateway health,
+breaker and upstream pool state persist across that boundary.
+
+| Mode | Payload | Change |
+| --- | --- | --- |
+| direct | 4 KiB | No gateway |
+| close | 4 KiB | Upstream sends Connection: close |
+| reuse | 4 KiB, 256 KiB, 1 MiB | Upstream allows reuse |
+| slow-upstream | 4 KiB | Upstream waits 20 ms before each business response |
+| slow-reader | 4 KiB, 256 KiB, 1 MiB | Client consumes at most 512 KiB/s per response, including a final pacing delay |
+
+Check trials.jsonl for one record per completed trial. Count only complete,
+byte-verified 200 responses as successes. P50/P99 and TTFB are nearest-rank
+percentiles for successes in microseconds. Null means no successes. Elapsed
+time includes draining outstanding requests. The client timeout is 5 s.
+Transport errors and invalid bodies are separate from HTTP response codes.
+A high 503 count can indicate rapid rejection with little upstream activity.
+Use new_connections together with upstream_requests. Both exclude probes.
+CPU is based on the process CPU tick delta across measurement, with 100%
+per logical core. Peak RSS is Linux VmHWM including warmup. For direct runs
+these resource figures include both driver and fixture. For proxy runs they
+cover only PulseGate. See [P0 results](../docs/benchmarks/p0-proxy-baseline.md).
+
+## Configuration preflight
+
+The benchmark drivers already generate YAML and use `--config FILE`. To check a
+saved trial without binding its port or contacting the fixture, run
+`build/release/app/pulsegate --check-config PATH_TO_TRIAL.yaml`. Use an explicit
+`PULSEGATE_BIN` for the version under test. See [configuration migration](../docs/config-migration.md).
