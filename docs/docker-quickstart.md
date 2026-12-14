@@ -74,6 +74,8 @@ docker compose ps
 
 ## 4. 修改配置后重启
 
+本地演示的 gateway 用 Docker 内置 DNS 解析 Compose 服务名，`dns: ["127.0.0.1"]` 将未命中的查询留在容器内，避免停机后对已消失的服务名反复查询宿主 DNS。要连接外部域名，先移除 gateway 的 `dns` 覆盖并重新创建容器。
+
 Compose 将 `config/pulsegate.docker.yaml` 以只读方式挂载到容器的 `/etc/pulsegate/config.yaml`。因此可以先复制一份本地配置，再修改：
 
 ```bash
@@ -83,7 +85,9 @@ cp config/pulsegate.docker.yaml config/pulsegate.local.yaml
 接着把 `compose.yaml` 中 gateway 的挂载路径改为 `./config/pulsegate.local.yaml:/etc/pulsegate/config.yaml:ro`，然后重建该服务：
 
 ```bash
-docker compose up -d --build gateway
+docker compose build gateway
+docker compose run --rm --no-deps gateway --check-config /etc/pulsegate/config.yaml
+docker compose up -d gateway
 ```
 
 `config/pulsegate.local.yaml` 已被 `.gitignore` 忽略，适合放本机地址、调试参数等不应提交的内容。改动 C++ 代码、`Dockerfile`、CMake 或依赖时，也使用同一条 `docker compose up -d --build`。

@@ -8,6 +8,7 @@ cmake-build-*
 benchmarks/results
 docs
 tests
+examples
 *.log
 .env
 config/pulsegate.local.yaml

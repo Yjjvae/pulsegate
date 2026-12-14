@@ -1,5 +1,7 @@
 # PulseGate 面试演示脚本
 
+被问到最难排查的故障时，可从[停机回调序列 ACCD 的复盘](interview-fixes.md)讲起。
+
 这份脚本用于 8–10 分钟的项目演示。重点是展示：异步网关、反向代理、上游故障隔离、可观测性、容器化和工程化交付，而不是逐个点击所有功能。
 
 > 面试前务必完整运行一次。首次 Docker 构建会下载基础镜像并编译 C++，不要留到面试现场。
@@ -33,6 +35,7 @@ docker compose up -d
 
 ```bash
 docker compose config -q && echo "Compose 配置有效"
+docker compose exec -T gateway pulsegate --check-config /etc/pulsegate/config.yaml
 ```
 
 预期：
@@ -125,7 +128,7 @@ docker compose logs --tail=20 upstream-b
 - 请求仍返回 `hello from mock upstream`；
 - `upstream-b` 日志出现 `request_id=failover-demo`。
 
-默认健康检查每 2 秒一次，连续 3 次失败后摘除节点，因此等待 8 秒。恢复环境：
+默认探测间隔为 2 秒，连续 3 次失败后摘除节点。8 秒是本地演示的观察窗口，实际结果要核对 B 的请求日志。外部 DNS 较慢时可参考[故障复盘](interview-fixes.md)。恢复环境：
 
 ```bash
 docker compose start upstream-a
@@ -184,7 +187,6 @@ docker compose stop gateway
 docker compose ps
 
 docker compose up -d gateway
-curl --noproxy '*' --fail http://127.0.0.1:8080/livez
 ```
 
 预期：gateway 正常退出并可重新启动，最后返回：
@@ -207,15 +209,15 @@ alive
 
 ## 常见突发问题
 
-| 现象 | 处理方式 |
-| --- | --- |
-| Docker 守护进程未启动 | 运行 `docker info`，确认输出包含 Server 信息。 |
-| 当前用户没有 Docker 权限 | 重新登录，使 docker 用户组生效；临时用 `sudo docker` 仅用于排查。 |
-| 8080 端口被占用 | `ss -ltnp | rg ':8080'`；停止旧进程，或把 Compose 的端口映射改为 `18080:8080`。 |
-| curl 访问本地地址异常 | 使用 `--noproxy '*'`，避免系统代理拦截回环请求。 |
-| 停掉上游后出现一次 502 | 健康检查尚未完成摘除；等待 8 秒后重试。 |
-| Docker build 下载依赖失败 | 仅在必要时传入 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`；不要把具体代理地址提交到仓库。 |
-| 演示环境状态混乱 | `docker compose down --volumes` 后重新执行 `docker compose up -d`。 |
+| 现象                      | 处理方式                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------- |
+| Docker 守护进程未启动     | 运行`docker info`，确认输出包含 Server 信息。                                             |
+| 当前用户没有 Docker 权限  | 重新登录，使 docker 用户组生效；临时用`sudo docker` 仅用于排查。                          |
+| 8080 端口被占用           | `ss -ltnp                                                                                   |
+| curl 访问本地地址异常     | 使用`--noproxy '*'`，避免系统代理拦截回环请求。                                           |
+| 停掉上游后出现一次 502    | 健康检查尚未完成摘除；等待 8 秒后重试。                                                     |
+| Docker build 下载依赖失败 | 仅在必要时传入`HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`；不要把具体代理地址提交到仓库。 |
+| 演示环境状态混乱          | `docker compose down --volumes` 后重新执行 `docker compose up -d`。                     |
 
 ## 演示结束
 
