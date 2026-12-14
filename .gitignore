@@ -14,3 +14,6 @@ perf.data*
 config/pulsegate.local.yaml
 /.playwright-mcp/
 docs/architecture-stage5.html
+docs/interview-cpp-network-protocols.md
+docs/architecture-v1.0.html
+docs/interview-demo.md

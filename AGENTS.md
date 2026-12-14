@@ -1,0 +1,29 @@
+# PulseGate 开发约定
+
+PulseGate 是 C++20 / Boost.Asio HTTP 反向代理网关。开发目标是让连接生命周期、异常处理和性能结论都能用测试或实验解释。
+
+## 接手工作
+
+- 先用 `git rev-parse --show-toplevel` 和 `git status -sb` 核对当前检出。命令从含 `CMakeLists.txt`、`app/`、`src/` 的仓库根执行。旧目录 `http_server` 不再是开发入口，源码里的同名文件仍有效。
+- 先读 [开发交接](docs/development-status.md)，再读 [重构计划](docs/refactoring-plan.md) 对应阶段。跨环境工作参考 [远程开发与部署计划](docs/pulsegate-remote-plan.md)。教程和早期工作日志记录历史，当前实现以代码和实测为准。
+- 保留已有修改和未跟踪的工具、文档。遵循 [贡献约定](CONTRIBUTING.md)，按任务显式选择文件，区分计划中的 PR 编号、实际提交和已发布版本。完成阶段后同步交接状态与验证证据。
+
+## 实现边界
+
+- CMake 目标与依赖分别见各目录的 CMakeLists 和 [依赖说明](docs/dependencies.md)。头文件放在 `include/pulsegate/` 对应模块。遵循 `.clang-format` 和已有命名。仅格式化本次改动。
+- `src/runtime/` 管理 worker，`src/net/` 管理网络基础对象，代理事务和协议位于 `src/http/`。I/O worker 上避免阻塞。Session 与上游池各有自己的 strand，池状态在池 strand 修改，完成回调投递至调用方 executor。
+- 异步操作跨挂起点保留必要的所有权。租约只能归还或丢弃一次，取消、超时和停机竞争时等待者只完成一次。上游响应边界不确定时丢弃连接。已向下游发头后，失败时关闭流并记录原因，不能再写第二份错误响应。
+- 对故障先补稳定复现，再做最小修复。区分 HTTP 状态、传输是否完整与失败责任。优先用事件同步控制测试时序，避免用固定延时证明排队或并发顺序。
+- 本地核心重构维护默认构建、配置、CI 和压测工具。远程验证使用同版本独立检出和单独结果目录，不复制 build。部署配置、监控和发布节奏见远程计划。仓库不存放凭证和真实环境配置。
+
+## 构建与验收
+
+```bash
+cmake --preset debug
+cmake --build --preset debug --parallel 4
+ctest --preset debug --output-on-failure --no-tests=error
+```
+
+Linux 回环套接字用于集成测试。若环境受限，分别记录环境问题和断言失败。修改异步生命周期时另用 `asan`（含 UBSan）与 `tsan` 两套预设分别配置、构建、测试。跨路径迁移后检查缓存里的 `CMAKE_HOME_DIRECTORY`，失效的构建目录单独重建。
+
+[压测说明](benchmarks/README.md) 和 [P0 报告](docs/benchmarks/p0-proxy-baseline.md) 定义实验口径。复测显式指定 `PULSEGATE_BIN`，使用新结果目录，保留 P0 原始数据。分别报告成功吞吐、错误、正文完整性与延迟，区分本地健康检查和真实代理路径。
