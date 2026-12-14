@@ -87,9 +87,8 @@ TEST(CircuitBreakerTest, HalfOpenProbeBudgetIsThreadSafe) {
 }
 
 TEST(CircuitBreakerTest, LateSuccessfulProbeCannotUndoReopenedCircuit) {
-    CircuitBreaker breaker({.failure_threshold = 1,
-                            .cooldown = std::chrono::seconds(1),
-                            .half_open_max_probes = 2});
+    CircuitBreaker breaker(
+        {.failure_threshold = 1, .cooldown = std::chrono::seconds(1), .half_open_max_probes = 2});
     const auto now = Clock::now();
     breaker.recordFailure(now);
     const auto probe_time = now + std::chrono::seconds(1);

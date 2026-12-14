@@ -247,9 +247,7 @@ TEST_F(SingleSlotPoolTest, DiscardServesWaitersInOrder) {
 }
 
 TEST_F(SingleSlotPoolTest, AbandonServesWaitersInOrder) {
-    {
-        auto abandoned = std::move(held);
-    }
+    { auto abandoned = std::move(held); }
     checkFifo(false);
 }
 
