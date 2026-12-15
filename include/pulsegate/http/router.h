@@ -31,6 +31,7 @@ struct RequestContext {
     // invokes it only from its own executor when shutdown/close is observed.
     std::function<void(std::weak_ptr<ProxySession>)> set_current_proxy;
     std::function<net::Awaitable<bool>(std::string)> write_downstream;
+    std::function<void()> cancel_downstream_write{};
     std::string route_name{"unmatched"};
     std::shared_ptr<Observability> observability{};
     std::string upstream{};

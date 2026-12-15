@@ -227,6 +227,16 @@ void MetricsRegistry::addOutputBufferBytes(std::size_t value) noexcept {
 void MetricsRegistry::removeOutputBufferBytes(std::size_t value) noexcept {
     output_buffer_bytes_.fetch_sub(value, std::memory_order_relaxed);
 }
+void MetricsRegistry::addProxyBodyFrame(std::size_t bytes) noexcept {
+    const auto total = proxy_body_frame_bytes_.fetch_add(bytes, std::memory_order_relaxed) + bytes;
+    auto peak = proxy_body_frame_peak_bytes_.load(std::memory_order_relaxed);
+    while (peak < total && !proxy_body_frame_peak_bytes_.compare_exchange_weak(
+                               peak, total, std::memory_order_relaxed)) {
+    }
+}
+void MetricsRegistry::removeProxyBodyFrame(std::size_t bytes) noexcept {
+    proxy_body_frame_bytes_.fetch_sub(bytes, std::memory_order_relaxed);
+}
 void MetricsRegistry::recordLogDrop() noexcept {
     logs_dropped_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -302,6 +312,16 @@ std::string MetricsRegistry::renderPrometheus() const {
         .push_back('\n');
     output.append("# TYPE pulsegate_output_buffer_bytes gauge\npulsegate_output_buffer_bytes ")
         .append(std::to_string(output_buffer_bytes_.load()))
+        .push_back('\n');
+    output
+        .append("# TYPE pulsegate_proxy_body_frame_bytes gauge\npulsegate_proxy_body_frame_bytes ")
+        .append(std::to_string(proxy_body_frame_bytes_.load()))
+        .push_back('\n');
+    output
+        .append(
+            "# TYPE pulsegate_proxy_body_frame_peak_bytes "
+            "gauge\npulsegate_proxy_body_frame_peak_bytes ")
+        .append(std::to_string(proxy_body_frame_peak_bytes_.load()))
         .push_back('\n');
     output.append("# TYPE pulsegate_logs_dropped_total counter\npulsegate_logs_dropped_total ")
         .append(std::to_string(logs_dropped_.load()))

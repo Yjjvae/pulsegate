@@ -5,7 +5,7 @@
 #include <boost/asio/connect.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/write.hpp>
-#include <sstream>
+#include <charconv>
 #include <stdexcept>
 #include <utility>
 
@@ -56,21 +56,8 @@ std::string authority(const UpstreamEndpoint& upstream) {
                : "[" + upstream.host + "]:" + upstream.service;
 }
 
-HttpResponse sanitizeUpstreamResponse(HttpResponse response) {
-    HttpResponse sanitized;
-    sanitized.status_code = response.status_code;
-    sanitized.reason = std::move(response.reason);
-    sanitized.body = std::move(response.body);
-    sanitized.close_connection = response.close_connection;
-    for (const auto& header : response.headers.entries()) {
-        if (header.name != "x-cache" && !hopByHop(header, response.headers)) {
-            sanitized.headers.add(header.name, header.value);
-        }
-    }
-    return sanitized;
-}
-
-std::string serializeStreamingHead(HttpResponse response, std::string_view request_id) {
+std::string serializeStreamingHead(const HttpResponse& response, std::string_view request_id,
+                                   bool no_body, bool close) {
     std::string bytes;
     bytes.append("HTTP/1.1 ");
     bytes.append(std::to_string(response.status_code));
@@ -78,27 +65,35 @@ std::string serializeStreamingHead(HttpResponse response, std::string_view reque
     bytes.append(response.reason);
     bytes.append("\r\n");
     for (const auto& header : response.headers.entries()) {
-        if (header.name == "content-length" || header.name == "connection" ||
-            header.name == "transfer-encoding") {
-            continue;
-        }
+        if (header.name == "x-cache" || hopByHop(header, response.headers)) continue;
         bytes.append(header.name);
         bytes.append(": ");
         bytes.append(header.value);
         bytes.append("\r\n");
     }
-    bytes.append("X-Request-Id: ");
-    bytes.append(request_id);
-    bytes.append("\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n");
+    if (!no_body) {
+        bytes.append("Transfer-Encoding: chunked\r\n");
+    } else if (response.status_code != 204) {
+        // HEAD and 304 may carry the length of the corresponding representation.
+        const auto lengths = response.headers.values("content-length");
+        if (lengths.size() == 1 && !lengths.front().empty() &&
+            lengths.front().find_first_not_of("0123456789") == std::string_view::npos) {
+            bytes.append("Content-Length: ").append(lengths.front()).append("\r\n");
+        }
+    }
+    bytes.append("X-Request-Id: ").append(request_id);
+    bytes.append(close ? "\r\nConnection: close\r\n\r\n" : "\r\nConnection: keep-alive\r\n\r\n");
     return bytes;
 }
 
-std::string chunkFrame(std::string_view bytes) {
-    std::ostringstream output;
-    output << std::hex << bytes.size() << "\r\n";
-    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    output << "\r\n";
-    return std::move(output).str();
+std::string chunkFrame(std::string body) {
+    char prefix[2 * sizeof(std::size_t) + 2];
+    auto end = std::to_chars(std::begin(prefix), std::end(prefix) - 2, body.size(), 16).ptr;
+    *end++ = '\r';
+    *end++ = '\n';
+    body.insert(0, prefix, static_cast<std::size_t>(end - prefix));
+    body.append("\r\n");
+    return body;
 }
 
 std::string_view outcomeName(ProxyError error) {
@@ -107,6 +102,8 @@ std::string_view outcomeName(ProxyError error) {
             return "complete";
         case ProxyError::LocalFailure:
             return "local_error";
+        case ProxyError::DownstreamTimeout:
+            return "downstream_timeout";
         case ProxyError::Cancelled:
             return "downstream_cancelled";
         case ProxyError::UnsupportedRequest:
@@ -198,6 +195,7 @@ HttpResponse makeProxyErrorResponse(ProxyError error) {
             response.reason = "Internal Server Error";
             response.body = "internal server error\n";
             break;
+        case ProxyError::DownstreamTimeout:
         case ProxyError::Cancelled:
             response.status_code = 503;
             response.reason = "Service Unavailable";
@@ -243,38 +241,13 @@ ProxySession::ProxySession(net::asio::any_io_executor executor, UpstreamEndpoint
     if (upstream_.host.empty() || upstream_.service.empty() || limits_.read_chunk_bytes == 0 ||
         limits_.max_buffer_bytes < limits_.read_chunk_bytes || !positive(limits_.dns_timeout) ||
         !positive(limits_.connect_timeout) || !positive(limits_.response_timeout) ||
-        !positive(limits_.total_timeout))
+        !positive(limits_.downstream_write_timeout) || !positive(limits_.total_timeout))
         throw std::invalid_argument("proxy configuration is outside safe bounds");
     if (lease_ && lease_->connection_ && lease_->connection_->transport) {
         connection_ = lease_->connection_->transport;
     } else {
         connection_ = std::make_shared<UpstreamConnection>(executor_, upstream_);
     }
-}
-
-net::Awaitable<ProxyResult> ProxySession::execute(RequestContext& context, HttpRequest request) {
-    [[maybe_unused]] const auto self = shared_from_this();
-    const auto connection = request.headers.get("connection");
-    if (request.headers.contains("upgrade") ||
-        (connection.has_value() && containsToken(*connection, "upgrade"))) {
-        co_return ProxyResult{
-            .error = ProxyError::UnsupportedRequest, .response = {}, .upstream = upstream_};
-    }
-    total_deadline_->arm(limits_.total_timeout, [weak = weak_from_this()] {
-        if (auto locked = weak.lock()) locked->cancelInExecutor(ProxyStopReason::TotalTimeout);
-    });
-    if (!connection_->isOpen() && (!co_await resolve() || !co_await connect())) {
-        disarmTimers();
-        co_return ProxyResult{.error = errorForStopReason(), .response = {}, .upstream = upstream_};
-    }
-    const auto bytes = serializeUpstreamRequest(request, upstream_, context);
-    if (!co_await sendRequest(bytes)) {
-        disarmTimers();
-        co_return ProxyResult{.error = errorForStopReason(), .response = {}, .upstream = upstream_};
-    }
-    auto result = co_await readResponse(request.method == HttpMethod::Head);
-    disarmTimers();
-    co_return result;
 }
 
 net::Awaitable<ProxyResult> ProxySession::forward(RequestContext& context, HttpRequest request) {
@@ -292,18 +265,20 @@ net::Awaitable<ProxyResult> ProxySession::forward(RequestContext& context, HttpR
     total_deadline_->arm(limits_.total_timeout, [weak = weak_from_this()] {
         if (auto locked = weak.lock()) locked->cancelInExecutor(ProxyStopReason::TotalTimeout);
     });
+    const auto cleanup = runtime::makeScopeExit([this] { disarmTimers(); });
     if (!connection_->isOpen() && (!co_await resolve() || !co_await connect())) {
-        disarmTimers();
         co_return ProxyResult{.error = errorForStopReason(), .response = {}, .upstream = upstream_};
     }
-    const auto bytes = serializeUpstreamRequest(request, upstream_, context);
-    if (!co_await sendRequest(bytes)) {
-        disarmTimers();
-        co_return ProxyResult{.error = errorForStopReason(), .response = {}, .upstream = upstream_};
+    {
+        const auto bytes = serializeUpstreamRequest(request, upstream_, context);
+        if (!co_await sendRequest(bytes)) {
+            co_return ProxyResult{
+                .error = errorForStopReason(), .response = {}, .upstream = upstream_};
+        }
     }
-    auto result = co_await forwardResponse(context);
-    disarmTimers();
-    co_return result;
+    cancel_write_ = context.cancel_downstream_write;
+    co_return co_await forwardResponse(context, request.method == HttpMethod::Head,
+                                       !request.keepAlive());
 }
 
 net::Awaitable<bool> ProxySession::resolve() {
@@ -354,66 +329,22 @@ net::Awaitable<bool> ProxySession::sendRequest(const std::string& bytes) {
     co_return true;
 }
 
-net::Awaitable<ProxyResult> ProxySession::readResponse(bool head_request) {
-    parser_.reset(head_request);
-    state_ = ProxyState::ReadingResponseHeaders;
-    for (;;) {
-        const auto parsed = parser_.parse(input_);
-        if (parsed == ResponseParseResult::Complete) {
-            state_ = ProxyState::Complete;
-            const bool reusable = parser_.reusable() && input_.readableBytes() == 0;
-            const auto upstream_status = parser_.response().status_code;
-            co_return ProxyResult{.error = ProxyError::None,
-                                  .response = sanitizeUpstreamResponse(parser_.takeResponse()),
-                                  .upstream = upstream_,
-                                  .reusable = reusable,
-                                  .upstream_status = upstream_status};
-        }
-        if (parsed != ResponseParseResult::NeedMore) {
-            state_ = ProxyState::Failed;
-            co_return ProxyResult{.error = parsed == ResponseParseResult::BodyTooLarge
-                                               ? ProxyError::UpstreamBodyTooLarge
-                                               : ProxyError::UpstreamProtocol,
-                                  .response = {},
-                                  .upstream = upstream_};
-        }
-        state_ = parser_.headerComplete() ? ProxyState::ReadingResponseBody
-                                          : ProxyState::ReadingResponseHeaders;
-        auto writable = input_.prepare(limits_.read_chunk_bytes);
-        armPhase(limits_.response_timeout, ProxyStopReason::ResponseTimeout);
-        net::ErrorCode error;
-        const auto count = co_await connection_->socket().async_read_some(
-            net::asio::buffer(writable.data(), writable.size()),
-            net::asio::redirect_error(
-                net::asio::bind_executor(connection_->executor(), net::use_awaitable), error));
+net::Awaitable<bool> ProxySession::writeFrame(RequestContext& context, std::string frame) {
+    writing_ = true;
+    const auto cleanup = runtime::makeScopeExit([this] {
+        writing_ = false;
         phase_deadline_->disarm();
-        if (error || count == 0) {
-            if (stop_reason_ != ProxyStopReason::None) {
-                state_ = ProxyState::Cancelled;
-                co_return ProxyResult{
-                    .error = errorForStopReason(), .response = {}, .upstream = upstream_};
-            }
-            const auto eof = error == net::asio::error::eof ? parser_.finishOnEof()
-                                                            : ResponseParseResult::PrematureEof;
-            if (eof == ResponseParseResult::Complete) {
-                state_ = ProxyState::Complete;
-                const auto upstream_status = parser_.response().status_code;
-                co_return ProxyResult{.error = ProxyError::None,
-                                      .response = sanitizeUpstreamResponse(parser_.takeResponse()),
-                                      .upstream = upstream_,
-                                      .reusable = false,
-                                      .upstream_status = upstream_status};
-            }
-            state_ = ProxyState::Failed;
-            co_return ProxyResult{
-                .error = ProxyError::UpstreamTruncated, .response = {}, .upstream = upstream_};
-        }
-        input_.commit(count);
-    }
+    });
+    armPhase(limits_.downstream_write_timeout, ProxyStopReason::DownstreamTimeout);
+    if (!co_await context.write_downstream(std::move(frame)))
+        cancelInExecutor(ProxyStopReason::DownstreamClosed);
+    co_return stop_reason_ == ProxyStopReason::None;
 }
 
-net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& context) {
-    parser_.reset(false);
+net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& context, bool head,
+                                                          bool close) {
+    parser_.reset(head);
+    bool no_body = head;
     state_ = ProxyState::ReadingResponseHeaders;
     bool write_started = false;
     int sent_status = 0;
@@ -434,44 +365,51 @@ net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& contex
                            .sent_status = sent_status};
     };
     try {
-        std::size_t forwarded_body_bytes = 0;
         for (;;) {
             if (stop_reason_ != ProxyStopReason::None) co_return finish(errorForStopReason());
-            const auto parsed = parser_.parse(input_);
+            std::string body;
+            // Coalesce adjacent chunks from one read only. The frame owns all
+            // payload bytes before the downstream write can suspend.
+            if (parser_.headerComplete() && input_.readableBytes() != 0)
+                body.reserve(input_.readableBytes() + 2 * sizeof(std::size_t) + 4);
+            auto parsed = parser_.next(input_, body);
+            if (parsed == ResponseParseResult::HeadersReady) {
+                const auto& response = parser_.response();
+                no_body = head || response.status_code == 204 || response.status_code == 304;
+                auto header = serializeStreamingHead(response, context.request_id, no_body, close);
+                write_started = true;
+                if (!co_await writeFrame(context, std::move(header)))
+                    co_return finish(errorForStopReason());
+                sent_status = response.status_code;
+                continue;
+            }
+            while (parsed == ResponseParseResult::BodyReady) parsed = parser_.next(input_, body);
             if (parsed != ResponseParseResult::NeedMore && parsed != ResponseParseResult::Complete)
                 co_return finish(parsed == ResponseParseResult::BodyTooLarge
                                      ? ProxyError::UpstreamBodyTooLarge
                                      : ProxyError::UpstreamProtocol);
-            if (parser_.headerComplete() && !write_started) {
-                const auto header = sanitizeUpstreamResponse(parser_.response());
-                write_started = true;
-                if (!co_await context.write_downstream(
-                        serializeStreamingHead(header, context.request_id))) {
-                    cancelInExecutor(ProxyStopReason::DownstreamClosed);
+            if (!body.empty()) {
+                auto frame = chunkFrame(std::move(body));
+                auto* metrics = context.observability ? &context.observability->metrics() : nullptr;
+                if (metrics) metrics->addProxyBodyFrame(frame.size());
+                const auto accounted = runtime::makeScopeExit([metrics, size = frame.size()] {
+                    if (metrics) metrics->removeProxyBodyFrame(size);
+                });
+                if (!co_await writeFrame(context, std::move(frame)))
                     co_return finish(errorForStopReason());
-                }
-                sent_status = header.status_code;
-                if (stop_reason_ != ProxyStopReason::None) co_return finish(errorForStopReason());
-            }
-            const auto& body = parser_.response().body;
-            if (body.size() > forwarded_body_bytes) {
-                const auto bytes = std::string_view(body).substr(forwarded_body_bytes);
-                if (!co_await context.write_downstream(chunkFrame(bytes))) {
-                    cancelInExecutor(ProxyStopReason::DownstreamClosed);
-                    co_return finish(errorForStopReason());
-                }
-                if (stop_reason_ != ProxyStopReason::None) co_return finish(errorForStopReason());
-                forwarded_body_bytes = body.size();
             }
             if (parsed == ResponseParseResult::Complete) {
-                if (!co_await context.write_downstream("0\r\n\r\n"))
-                    cancelInExecutor(ProxyStopReason::DownstreamClosed);
-                co_return finish(stop_reason_ == ProxyStopReason::None ? ProxyError::None
-                                                                       : errorForStopReason());
+                if (!no_body && !co_await writeFrame(context, "0\r\n\r\n"))
+                    co_return finish(errorForStopReason());
+                co_return finish(ProxyError::None);
             }
             state_ = parser_.headerComplete() ? ProxyState::ReadingResponseBody
                                               : ProxyState::ReadingResponseHeaders;
-            auto writable = input_.prepare(limits_.read_chunk_bytes);
+            const auto room = limits_.max_buffer_bytes - input_.readableBytes();
+            if (room == 0) co_return finish(ProxyError::UpstreamProtocol);
+            // prepare() can return the entire writable tail after buffer growth.
+            const auto window = std::min(room, limits_.read_chunk_bytes);
+            auto writable = input_.prepare(window).first(window);
             armPhase(limits_.response_timeout, ProxyStopReason::ResponseTimeout);
             net::ErrorCode error;
             const auto count = co_await connection_->socket().async_read_some(
@@ -479,14 +417,14 @@ net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& contex
                 net::asio::redirect_error(
                     net::asio::bind_executor(connection_->executor(), net::use_awaitable), error));
             phase_deadline_->disarm();
+            input_.commit(count);
+            if (stop_reason_ != ProxyStopReason::None) co_return finish(errorForStopReason());
             if (error || count == 0) {
-                if (stop_reason_ != ProxyStopReason::None) co_return finish(errorForStopReason());
                 if (error == net::asio::error::eof &&
                     parser_.finishOnEof() == ResponseParseResult::Complete)
                     continue;
                 co_return finish(ProxyError::UpstreamTruncated);
             }
-            input_.commit(count);
         }
     } catch (...) {
         // A router-level error response would corrupt an already-started stream.
@@ -521,9 +459,12 @@ void ProxySession::disarmTimers() {
 }
 void ProxySession::cancelInExecutor(ProxyStopReason reason) {
     if (stop_reason_ != ProxyStopReason::None) return;
+    if (writing_ && reason == ProxyStopReason::TotalTimeout)
+        reason = ProxyStopReason::DownstreamTimeout;
     stop_reason_ = reason;
     state_ = ProxyState::Cancelled;
     connection_->cancelAndClose();
+    if (writing_ && cancel_write_) cancel_write_();
 }
 ProxyError ProxySession::errorForStopReason() const noexcept {
     switch (stop_reason_) {
@@ -534,6 +475,8 @@ ProxyError ProxySession::errorForStopReason() const noexcept {
         case ProxyStopReason::ResponseTimeout:
         case ProxyStopReason::TotalTimeout:
             return ProxyError::ResponseTimeout;
+        case ProxyStopReason::DownstreamTimeout:
+            return ProxyError::DownstreamTimeout;
         case ProxyStopReason::DownstreamClosed:
         case ProxyStopReason::ServerShutdown:
             return ProxyError::Cancelled;
@@ -671,9 +614,7 @@ net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
     if (context.set_current_proxy) {
         context.set_current_proxy(session);
     }
-    auto result = request.method == HttpMethod::Head
-                      ? co_await session->execute(context, std::move(request))
-                      : co_await session->forward(context, std::move(request));
+    auto result = co_await session->forward(context, std::move(request));
     if (context.set_current_proxy) {
         context.set_current_proxy({});
     }
@@ -684,14 +625,16 @@ net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
         } else {
             const auto reason = result.error == ProxyError::Cancelled ? DiscardReason::Cancelled
                                 : (result.error == ProxyError::ConnectTimeout ||
-                                   result.error == ProxyError::ResponseTimeout)
+                                   result.error == ProxyError::ResponseTimeout ||
+                                   result.error == ProxyError::DownstreamTimeout)
                                     ? DiscardReason::Timeout
                                     : DiscardReason::ProtocolError;
             pool->discard(std::move(returned_lease), reason);
         }
     }
     context.proxy_outcome = outcomeName(result.error);
-    if (result.error != ProxyError::Cancelled && result.error != ProxyError::UnsupportedRequest &&
+    if (result.error != ProxyError::DownstreamTimeout && result.error != ProxyError::Cancelled &&
+        result.error != ProxyError::UnsupportedRequest &&
         result.error != ProxyError::LocalFailure) {
         const bool failed =
             result.error != ProxyError::None ||

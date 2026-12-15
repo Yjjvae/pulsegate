@@ -18,7 +18,7 @@ tools/benchmark.sh --workers 1,2,4,8 --trials 3 \
 Set `WRK_BIN=/path/to/wrk` when `wrk` is not on `PATH`. Do not compare results
 from different machines, kernels, compiler versions, or server configurations.
 
-## Proxy baselines (P0–P2)
+## Proxy baselines (P0–P3)
 
 Run from the repository root on Linux. The proxy harness needs Bash, Go 1.20+
 (standard library only), CMake, a C++ toolchain, Git and util-linux. Go is only
@@ -68,9 +68,15 @@ Use new_connections together with upstream_requests. Both exclude probes.
 CPU is based on the process CPU tick delta across measurement, with 100%
 per logical core. Peak RSS is Linux VmHWM including warmup. For direct runs
 these resource figures include both driver and fixture. For proxy runs they
-cover only PulseGate. See [P0](../docs/benchmarks/p0-proxy-baseline.md),
-[P1](../docs/benchmarks/p1-proxy-baseline.md) and
-[P2](../docs/benchmarks/p2-proxy-baseline.md) results.
+cover only PulseGate.
+
+After timing and process sampling, the driver reads `/metrics` for
+`peak_body_frame_bytes`. This is the high-water mark of simultaneous downstream
+body writes including chunk framing and warmup. It excludes headers, the final
+zero chunk, input buffers, allocation overhead and kernel buffers. Direct runs
+and gateways without the metric report null. See [P0](../docs/benchmarks/p0-proxy-baseline.md),
+[P1](../docs/benchmarks/p1-proxy-baseline.md), [P2](../docs/benchmarks/p2-proxy-baseline.md)
+and [P3](../docs/benchmarks/p3-proxy-baseline.md) results.
 
 ## Configuration preflight
 

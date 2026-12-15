@@ -103,8 +103,13 @@ curl --noproxy '*' --include http://127.0.0.1:8080/proxy/demo
 ```
 
 代理会移除 hop-by-hop Header，并重建 `Host`、`X-Forwarded-For`、`X-Forwarded-Proto` 与
-`X-Request-Id`。下游响应在上游 Header 到达后使用 chunked 编码逐块写出；每次写完成前不会
-继续读取下一块上游数据。请求 Body 仍由当前下游 Parser 完整、有上限地读入后才转发。
+`X-Request-Id`。收到最终响应头后，普通响应以 chunked 编码逐块写出。代理每次最多读取
+8 KiB，写完当前帧才继续读。上游单个 chunk 可以跨多次读取，累计解码仍受正文上限约束。
+HEAD、204、304 只写响应头。请求正文仍在大小限制内完整读入后才转发。
+
+`upstreams[].downstream_write_timeout_ms` 限制单次下游写入，须为正整数，默认 5000 毫秒，
+修改后重启生效。单次写入和事务总期限任一在写入期间到期，网关取消写入、丢弃上游连接并记录
+`downstream_timeout`，不计入上游健康和熔断失败。响应已开始时直接关闭流，客户端可能收到不完整的 200。
 
 每个上游端点都有一个 strand-owned 连接池：请求先异步取得独占 Lease；只有完整解析响应、上游
 没有声明 `Connection: close`、没有残留字节且没有超时/取消时，连接才会归还。默认主动探测
@@ -179,6 +184,10 @@ logging 快照后，日志级别和格式会随即更新。
 请求/连接耗时、限流、熔断状态、活跃协程、连接池 waiter、输出 Buffer 与日志丢弃计数。指标标签
 只使用 HTTP 方法、状态类别、路由名和配置的上游名；不会使用 request ID、客户端 IP、用户 ID 或完整
 URL，避免不可控的时序数据基数。
+
+`pulsegate_proxy_body_frame_bytes` 统计当前等待写完的代理正文帧总字节数，
+`pulsegate_proxy_body_frame_peak_bytes` 记录进程启动以来的峰值。两个值都包含分块编码开销，
+不含响应头、结束帧、读缓冲或内核套接字缓冲。实测见 [P3 报告](docs/benchmarks/p3-proxy-baseline.md)。
 
 第 6 章同步基线和静态文件组件默认关闭。用独立目录构建[示例](examples/CMakeLists.txt)，可避免选项写入日常 Debug 的 CMake 缓存。
 

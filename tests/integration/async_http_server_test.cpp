@@ -7,6 +7,7 @@
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/read.hpp>
 #include <boost/asio/read_until.hpp>
 #include <boost/asio/socket_base.hpp>
 #include <boost/asio/write.hpp>
@@ -139,13 +140,14 @@ class MockUpstream {
    public:
     explicit MockUpstream(std::vector<std::string> response_fragments,
                           std::size_t requests_to_serve = 1,
-                          std::chrono::milliseconds response_delay = std::chrono::milliseconds(0))
+                          std::chrono::milliseconds response_delay = std::chrono::milliseconds(0),
+                          bool send_eof = false)
         : acceptor_(context_, tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0)),
           response_fragments_(std::move(response_fragments)),
           requests_to_serve_(requests_to_serve),
           response_delay_(response_delay) {
         socket_ = std::make_shared<tcp::socket>(context_);
-        thread_ = std::jthread([this] {
+        thread_ = std::jthread([this, send_eof] {
             try {
                 acceptor_.accept(*socket_);
                 connection_count_.fetch_add(1, std::memory_order_relaxed);
@@ -190,6 +192,9 @@ class MockUpstream {
                     for (const auto& fragment : response_fragments_) {
                         asio::write(*socket_, asio::buffer(fragment));
                     }
+                }
+                if (send_eof) {
+                    socket_->shutdown(tcp::socket::shutdown_send);
                 }
                 received_.store(true, std::memory_order_release);
             } catch (const boost::system::system_error&) {
@@ -764,7 +769,7 @@ TEST(AsyncHttpServerTest, ProxiesCompletePostBodyAndRoundRobinsUpstreams) {
 // accept when a broken proxy fails to send the expected number of requests.
 class ClosingUpstream {
    public:
-    enum class Mode { Complete, Truncate, BeforeTimeout, AfterTimeout, HoldBody };
+    enum class Mode { Complete, Truncate, BeforeTimeout, AfterTimeout, HoldBody, LargeBody };
     explicit ClosingUpstream(Mode mode = Mode::Complete) {
         asio::co_spawn(context_, serve(mode), asio::detached);
         worker_ = std::jthread([this] { context_.run(); });
@@ -792,6 +797,15 @@ class ClosingUpstream {
             std::string request;
             co_await asio::async_read_until(socket, asio::dynamic_buffer(request), "\r\n\r\n",
                                             asio::use_awaitable);
+            if (mode == Mode::LargeBody && connections.load() == 0) {
+                ++connections;
+                const std::string large = "HTTP/1.1 200 OK\r\nContent-Length: 8388608\r\n\r\n" +
+                                          std::string(8388608, 'x');
+                boost::system::error_code ignored;
+                co_await asio::async_write(socket, asio::buffer(large),
+                                           asio::redirect_error(asio::use_awaitable, ignored));
+                continue;
+            }
             const bool truncate = ++connections == 1 && mode != Mode::Complete;
             const std::string_view response =
                 truncate ? "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"
@@ -816,6 +830,109 @@ class ClosingUpstream {
 
 constexpr std::string_view kPoolRequest =
     "GET /proxy/item HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n";
+
+TEST(AsyncHttpServerTest, NoBodyResponsesDoNotEmitChunkFraming) {
+    for (const auto code : {204, 304}) {
+        MockUpstream upstream({"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 " + std::to_string(code) +
+                               " Empty\r\nConnection: close\r\n\r\n"});
+        ProxyRunningServer gateway(
+            {{.host = "127.0.0.1", .service = std::to_string(upstream.endpoint().port())}});
+        asio::io_context io;
+        tcp::socket client(io);
+        client.connect(gateway.endpoint());
+        asio::write(client, asio::buffer(kPoolRequest));
+        std::string bytes;
+        const auto end = asio::read_until(client, asio::dynamic_buffer(bytes), "\r\n\r\n");
+        EXPECT_TRUE(bytes.starts_with("HTTP/1.1 " + std::to_string(code)));
+        EXPECT_EQ(bytes.find("Transfer-Encoding:"), std::string::npos);
+        EXPECT_EQ(bytes.size(), end);
+        EXPECT_EQ(waitForClose(client), asio::error::eof);
+    }
+}
+
+void verifyStalledDownstream(bool total_deadline) {
+    ClosingUpstream upstream(ClosingUpstream::Mode::LargeBody);
+    pulsegate::http::ProxyLimits limits;
+    limits.pool_limits.max_connections = limits.pool_limits.max_idle_connections = 1;
+    limits.response_parser.max_body_bytes = 8388608;
+    if (total_deadline)
+        limits.total_timeout = std::chrono::milliseconds(600);
+    else
+        limits.downstream_write_timeout = std::chrono::milliseconds(250);
+    limits.health_thresholds.unhealthy_threshold = 1;
+    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, limits);
+    asio::io_context io;
+    tcp::socket client(io, tcp::v4());
+    client.set_option(asio::socket_base::receive_buffer_size(1024));
+    client.connect(gateway.endpoint());
+    asio::write(client, asio::buffer(kPoolRequest));
+    std::string bytes;
+    asio::read_until(client, asio::dynamic_buffer(bytes), "\r\n\r\n");
+    ASSERT_TRUE(bytes.starts_with("HTTP/1.1 200"));
+    const auto log = gateway.firstLog();
+    ASSERT_NE(log.find("\"outcome\":\"downstream_timeout\""), std::string::npos) << log;
+    EXPECT_EQ(gateway.health().consecutive_failures, 0U);
+    EXPECT_EQ(gateway.health().consecutive_successes, 0U);
+    const auto metrics = gateway.metrics();
+    EXPECT_NE(metrics.find("pulsegate_proxy_body_frame_bytes 0\n"), std::string::npos);
+    const std::string key = "pulsegate_proxy_body_frame_peak_bytes ";
+    const auto start = metrics.find("\n" + key);
+    ASSERT_NE(start, std::string::npos);
+    const auto peak = std::stoul(metrics.substr(start + 1 + key.size()));
+    EXPECT_GT(peak, 0U);
+    EXPECT_LE(peak, limits.read_chunk_bytes + 8);
+    EXPECT_TRUE(exchange(gateway, {kPoolRequest}).starts_with("HTTP/1.1 200"));
+    EXPECT_EQ(upstream.connections.load(), 2U);
+}
+
+TEST(AsyncHttpServerTest, StalledDownstreamTimesOutAndReleasesSingleLease) {
+    verifyStalledDownstream(true);
+}
+
+TEST(AsyncHttpServerTest, WriteDeadlineCancelsStalledDownstreamBeforeTotalDeadline) {
+    verifyStalledDownstream(false);
+}
+
+TEST(AsyncHttpServerTest, ForwardsEofBodyAndLargeChunkThroughTinyReadWindow) {
+    for (const bool chunked : {true, false}) {
+        std::string body(16384, 'z');
+        const std::string wire =
+            chunked ? "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4000\r\n" + body +
+                          "\r\n0\r\n\r\n"
+                    : "HTTP/1.0 200 OK\r\n\r\n" + body;
+        MockUpstream fixture({wire}, 1, std::chrono::milliseconds(0), !chunked);
+        pulsegate::http::ProxyLimits limits;
+        limits.read_chunk_bytes = 256;
+        limits.max_buffer_bytes = 512;
+        ProxyRunningServer gateway(
+            {{.host = "127.0.0.1", .service = std::to_string(fixture.endpoint().port())}},
+            std::nullopt, limits);
+        asio::io_context io;
+        tcp::socket client(io);
+        client.connect(gateway.endpoint());
+        asio::write(client, asio::buffer(kPoolRequest));
+        std::string response;
+        boost::system::error_code error;
+        asio::read(client, asio::dynamic_buffer(response), error);
+        ASSERT_EQ(error, asio::error::eof);
+        ASSERT_TRUE(response.starts_with("HTTP/1.1 200 OK"));
+        auto offset = response.find("\r\n\r\n") + 4;
+        std::string decoded;
+        while (offset < response.size()) {
+            const auto end = response.find("\r\n", offset);
+            ASSERT_NE(end, std::string::npos);
+            const auto length = std::stoul(response.substr(offset, end - offset), nullptr, 16);
+            ASSERT_LE(length, limits.read_chunk_bytes);
+            if (!length) break;
+            decoded.append(response, end + 2, length);
+            offset = end + 2 + length;
+            ASSERT_EQ(response.substr(offset, 2), "\r\n");
+            offset += 2;
+        }
+        EXPECT_EQ(response.substr(offset), "0\r\n\r\n");
+        EXPECT_EQ(decoded, body);
+    }
+}
 
 TEST(AsyncHttpServerTest, Complete503PreservesStatusAndSeparatesCircuitPolicy) {
     for (bool count : {true, false}) {
@@ -915,7 +1032,9 @@ TEST(AsyncHttpServerTest, CancelledFinalChunkDoesNotRewardOrPenalizeUpstream) {
 
 TEST(AsyncHttpServerTest, ClientResetDuringBodyLeavesHealthNeutral) {
     ClosingUpstream upstream(ClosingUpstream::Mode::HoldBody);
-    ProxyRunningServer gateway({upstream.endpoint()});
+    pulsegate::http::ProxyLimits limits;
+    limits.pool_limits.max_connections = limits.pool_limits.max_idle_connections = 1;
+    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, limits);
     gateway.startSecondWorker();
     asio::io_context io;
     tcp::socket client(io);
@@ -932,6 +1051,9 @@ TEST(AsyncHttpServerTest, ClientResetDuringBodyLeavesHealthNeutral) {
     EXPECT_NE(gateway.metrics().find("result=\"downstream_cancelled\"} 1"), std::string::npos);
     EXPECT_EQ(gateway.health().consecutive_failures, 0U);
     EXPECT_EQ(gateway.health().consecutive_successes, 0U);
+    EXPECT_NE(gateway.metrics().find("pulsegate_proxy_body_frame_bytes 0\n"), std::string::npos);
+    EXPECT_TRUE(exchange(gateway, {kPoolRequest}).starts_with("HTTP/1.1 200"));
+    EXPECT_EQ(upstream.connections.load(), 2U);
 }
 
 TEST(AsyncHttpServerTest, ExceptionAfterHeaderNeverWritesSecondResponse) {
@@ -1063,10 +1185,19 @@ TEST(AsyncHttpServerTest, HeadReachesUpstreamWithoutForwardingCacheHeaderOrBody)
     const auto endpoint = upstream.endpoint();
     ProxyRunningServer gateway(
         {{.host = endpoint.address().to_string(), .service = std::to_string(endpoint.port())}});
-    const auto response =
-        exchange(gateway, {"HEAD /proxy/item HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n"});
+    asio::io_context io;
+    tcp::socket client(io);
+    client.connect(gateway.endpoint());
+    const std::string_view request =
+        "HEAD /proxy/item HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n";
+    asio::write(client, asio::buffer(request));
+    std::string response;
+    const auto end = asio::read_until(client, asio::dynamic_buffer(response), "\r\n\r\n");
     EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
-    EXPECT_TRUE(response.ends_with("\r\n\r\n"));
+    EXPECT_NE(response.find("Content-Length: 7\r\n"), std::string::npos);
+    EXPECT_EQ(response.find("Transfer-Encoding:"), std::string::npos);
+    EXPECT_EQ(response.size(), end);
+    EXPECT_EQ(waitForClose(client), asio::error::eof);
     EXPECT_EQ(response.find("x-cache:"), std::string::npos);
     ASSERT_TRUE(waitUntil([&upstream] { return upstream.received(); }));
     EXPECT_TRUE(upstream.request().starts_with("HEAD /proxy/item "));

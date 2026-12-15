@@ -97,6 +97,8 @@ class MetricsRegistry {
     void setOutputBufferBytes(std::size_t value) noexcept;
     void addOutputBufferBytes(std::size_t value) noexcept;
     void removeOutputBufferBytes(std::size_t value) noexcept;
+    void addProxyBodyFrame(std::size_t bytes) noexcept;
+    void removeProxyBodyFrame(std::size_t bytes) noexcept;
     void recordLogDrop() noexcept;
     [[nodiscard]] std::string renderPrometheus() const;
 
@@ -115,6 +117,8 @@ class MetricsRegistry {
     std::atomic_uint64_t runtime_active_coroutines_{0};
     std::atomic_uint64_t upstream_pool_waiters_{0};
     std::atomic_uint64_t output_buffer_bytes_{0};
+    std::atomic_size_t proxy_body_frame_bytes_{0};
+    std::atomic_size_t proxy_body_frame_peak_bytes_{0};
     std::atomic_uint64_t logs_dropped_{0};
 };
 

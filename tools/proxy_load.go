@@ -237,6 +237,29 @@ func pct(v []int64, p float64) any {
 	return v[int(math.Ceil(p*float64(len(v))))-1]
 }
 
+// Scrape only after timing and process sampling. Older baselines have no
+// peak metric, which is distinct from a measured zero.
+func bodyFramePeak(base string) any {
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(base + "/metrics")
+	check(err)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 2 && fields[0] == "pulsegate_proxy_body_frame_peak_bytes" {
+			peak, err := strconv.Atoi(fields[1])
+			check(err)
+			return peak
+		}
+	}
+	check(scanner.Err())
+	return nil
+}
+
 func main() {
 	flag.Parse()
 	switch *mode {
@@ -278,14 +301,18 @@ func main() {
 		sort.Slice(v, func(i, j int) bool { return v[i] < v[j] })
 	}
 	scope := "gateway"
+	var peak any
 	if *mode == "direct" {
 		scope = "load+fixture"
+	} else {
+		peak = bodyFramePeak("http://" + addr)
 	}
 	check(json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"mode": *mode, "bytes": *size, "trial": *trial, "clients": *clients, "workers": *workers,
 		"seconds": elapsed, "counts": total.codes, "success_rps": float64(len(total.latency)) / elapsed,
 		"p50_us": pct(total.latency, .50), "p99_us": pct(total.latency, .99), "ttfb_p50_us": pct(total.ttfb, .50), "ttfb_p99_us": pct(total.ttfb, .99),
 		"new_connections": opens.Load() - initial, "upstream_requests": requests.Load() - base,
-		"resource_scope": scope, "peak_rss_kib": rss, "cpu_percent": 100 * float64(end-ticks) / float64(*hz) / elapsed,
+		"peak_body_frame_bytes": peak,
+		"resource_scope":        scope, "peak_rss_kib": rss, "cpu_percent": 100 * float64(end-ticks) / float64(*hz) / elapsed,
 	}))
 }

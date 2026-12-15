@@ -174,6 +174,9 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
                                  parsed.proxy_limits.connect_timeout, errors);
                 readMilliseconds(upstream, "response_timeout_ms", prefix + ".response_timeout_ms",
                                  parsed.proxy_limits.response_timeout, errors);
+                readMilliseconds(upstream, "downstream_write_timeout_ms",
+                                 prefix + ".downstream_write_timeout_ms",
+                                 parsed.proxy_limits.downstream_write_timeout, errors);
                 readScalar(upstream, "max_connections_per_endpoint",
                            prefix + ".max_connections_per_endpoint",
                            parsed.proxy_limits.pool_limits.max_connections, errors);
@@ -304,6 +307,8 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
             errors.push_back({prefix + ".connect_timeout_ms", "must be positive"});
         if (upstream.proxy_limits.response_timeout.count() <= 0)
             errors.push_back({prefix + ".response_timeout_ms", "must be positive"});
+        if (upstream.proxy_limits.downstream_write_timeout.count() <= 0)
+            errors.push_back({prefix + ".downstream_write_timeout_ms", "must be positive"});
         std::set<std::string> endpoints;
         for (std::size_t endpoint_index = 0; endpoint_index < upstream.endpoints.size();
              ++endpoint_index) {
@@ -439,6 +444,8 @@ std::vector<std::string> ConfigManager::staticChanges(const Config& before, cons
         }
         if (left.proxy_limits.connect_timeout != right.proxy_limits.connect_timeout ||
             left.proxy_limits.response_timeout != right.proxy_limits.response_timeout ||
+            left.proxy_limits.downstream_write_timeout !=
+                right.proxy_limits.downstream_write_timeout ||
             left.proxy_limits.pool_limits.max_connections !=
                 right.proxy_limits.pool_limits.max_connections) {
             return false;

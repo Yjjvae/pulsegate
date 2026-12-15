@@ -7,6 +7,7 @@
 
 ### Changed
 
+- P3 统一普通代理与 HEAD 的响应路径，按窗口消费正文。HEAD、204、304 不再写出分块结束帧。新增下游写入期限 `downstream_write_timeout_ms`（默认 5000 毫秒）以及当前和峰值正文帧字节指标，详见 [代理说明](README.md)。
 - P2 统一 YAML 配置入口，同步服务器和静态组件改为可选示例。升级前请按[迁移说明](docs/config-migration.md)检查旧参数与配置。
 
 ### Removed

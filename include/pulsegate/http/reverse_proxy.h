@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -25,6 +26,7 @@ struct ProxyLimits {
     std::chrono::milliseconds dns_timeout{2000};
     std::chrono::milliseconds connect_timeout{2000};
     std::chrono::milliseconds response_timeout{5000};
+    std::chrono::milliseconds downstream_write_timeout{5000};
     std::chrono::milliseconds total_timeout{10000};
     HealthThresholds health_thresholds{};
     PoolLimits pool_limits{};
@@ -51,6 +53,7 @@ enum class ProxyStopReason {
     DnsTimeout,
     ConnectTimeout,
     ResponseTimeout,
+    DownstreamTimeout,
     TotalTimeout,
     DownstreamClosed,
     ServerShutdown,
@@ -62,6 +65,7 @@ enum class ProxyError {
     ConnectFailure,
     ConnectTimeout,
     ResponseTimeout,
+    DownstreamTimeout,
     UpstreamProtocol,
     UpstreamTruncated,
     UpstreamBodyTooLarge,
@@ -89,14 +93,12 @@ struct ProxyResult {
                                                    const RequestContext& context);
 [[nodiscard]] HttpResponse makeProxyErrorResponse(ProxyError error);
 
-// A single fully-buffered upstream transaction. All owned Asio objects share
-// the downstream Session executor, which is a strand in the normal server path.
+// One transaction, serialized by the downstream Session executor.
 class ProxySession : public std::enable_shared_from_this<ProxySession> {
    public:
     ProxySession(net::asio::any_io_executor executor, UpstreamEndpoint upstream,
                  ProxyLimits limits = {}, UpstreamLease lease = {});
 
-    net::Awaitable<ProxyResult> execute(RequestContext& context, HttpRequest request);
     // Streams a chunked downstream response after upstream headers are
     // available. On an error after headers, it returns an already-written
     // close response; an HTTP error body must never follow partial bytes.
@@ -110,8 +112,8 @@ class ProxySession : public std::enable_shared_from_this<ProxySession> {
     net::Awaitable<bool> resolve();
     net::Awaitable<bool> connect();
     net::Awaitable<bool> sendRequest(const std::string& bytes);
-    net::Awaitable<ProxyResult> readResponse(bool head_request);
-    net::Awaitable<ProxyResult> forwardResponse(RequestContext& context);
+    net::Awaitable<ProxyResult> forwardResponse(RequestContext& context, bool head, bool close);
+    net::Awaitable<bool> writeFrame(RequestContext& context, std::string frame);
     void cancelInExecutor(ProxyStopReason reason);
     void armPhase(std::chrono::milliseconds timeout, ProxyStopReason reason);
     void disarmTimers();
@@ -124,6 +126,8 @@ class ProxySession : public std::enable_shared_from_this<ProxySession> {
     std::optional<UpstreamLease> lease_;
     std::shared_ptr<net::Deadline> phase_deadline_;
     std::shared_ptr<net::Deadline> total_deadline_;
+    std::function<void()> cancel_write_;
+    bool writing_{false};
     net::Buffer input_;
     HttpResponseParser parser_;
     net::tcp::resolver::results_type resolved_;

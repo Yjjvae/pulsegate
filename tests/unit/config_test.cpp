@@ -56,6 +56,7 @@ upstreams:
     endpoints: [127.0.0.1:9001, 127.0.0.1:9002]
     connect_timeout_ms: 300
     response_timeout_ms: 2000
+    downstream_write_timeout_ms: 345
     max_connections_per_endpoint: 4
 routes:
   - path_prefix: /api/
@@ -116,6 +117,7 @@ upstreams:
   - name: demo
     endpoints: ["demo:65536"]
     response_timeout_ms: 0
+    downstream_write_timeout_ms: 0
     max_connections_per_endpoint: 0
 routes:
   - path_prefix: /proxy/
@@ -131,7 +133,8 @@ routes:
              {"server.listen_host", "server.max_header_bytes", "server.max_body_bytes",
               "global_rate_limit.requests_per_second", "global_rate_limit.burst",
               "global_rate_limit.per_client", "upstreams[0].endpoints[0]",
-              "upstreams[0].response_timeout_ms", "upstreams[0].max_connections_per_endpoint",
+              "upstreams[0].response_timeout_ms", "upstreams[0].downstream_write_timeout_ms",
+              "upstreams[0].max_connections_per_endpoint",
               "routes[0].rate_limit.requests_per_second", "routes[0].rate_limit.per_client"}) {
             EXPECT_NE(message.find(path), std::string::npos) << path;
         }
@@ -150,6 +153,8 @@ TEST(ConfigLoaderTest, LoadsTypedYamlAndAppliesDefaults) {
     EXPECT_EQ(config.global_rate_limit->requests_per_second, 200.0);
     ASSERT_EQ(config.upstreams.size(), 1U);
     EXPECT_EQ(config.upstreams.front().endpoints.size(), 2U);
+    EXPECT_EQ(config.upstreams.front().proxy_limits.downstream_write_timeout,
+              std::chrono::milliseconds(345));
     ASSERT_EQ(config.routes.size(), 1U);
     ASSERT_TRUE(config.routes.front().rate_limit);
     EXPECT_TRUE(config.routes.front().rate_limit->per_client);

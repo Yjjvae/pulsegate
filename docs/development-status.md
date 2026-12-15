@@ -1,10 +1,10 @@
 # PulseGate 开发交接
 
-[面试故障复盘](interview-fixes.md)保留了 P1 与 P2 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
+[面试故障复盘](interview-fixes.md)保留了 P1 至 P3 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**2026-12-15 · P0、P1 和 P2 已在本机完成。下一步是 P3 的 PR 07，改造上游响应解析器。** PR 01 至 06 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+**2026-12-15 · P0 至 P3 已在本机完成。下一步是 P4 的 PR 09，先用测试锁定日志队列满时的丢弃行为，再评估 spdlog。** PR 01 至 08 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
 
-保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
+保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
 ## 在新项目接手
 
@@ -103,6 +103,15 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 - 默认 Debug、ASan/UBSan、TSan 各 129/129，示例开启的 Debug 140/140。相比 PR 05 移除 6 项缓存专属测试，增加 3 项配置、日志和 HEAD 测试，并改写路由和代理用例。8 项定向测试重复 10 次通过 80/80。
 - Release 显式指定当前 PULSEGATE_BIN，六组诊断保留 P1 的复用与失败归因，P0、P1 的 48 份试验 YAML 均通过检查。独立 Compose 项目连续请求 /api/item，前四次 A、B、A、B，停 A 等 8 秒后八次均为 B 的完整 200。验证无 X-Cache、缓存日志字段及缓存指标后清理临时容器和网络。未执行远端部署或远程 CI。
 - [P2 基线](benchmarks/p2-proxy-baseline.md)包含 3 轮直连与 24 轮代理。代理合计 388,783 个完整 200，无 HTTP、正文或传输错误。4 KiB 复用 2,145.17 RPS，1 MiB 复用 108.38 RPS、峰值 RSS 中位数 248.38 MiB。P3 需结合当天对照与应用层在途数据分析。
+
+## P3 · PR 07 和 PR 08 有界响应转发（2026-12-15 本地验证）
+
+- 基于 `cbab14f`，本次验证使用工作区改动。先复现四个失败，分别为大 chunk 的部分正文无法消费、累计超限要等数据到齐、204 和 304 多发分块编码、事务总期限不能唤醒下游写操作。配置和在途指标也先用失败测试确认旧行为。详细过程见[面试复盘](interview-fixes.md)。
+- PR 07 增加 `HttpResponseParser::next`，将最终响应头、正文片段、消息结束分开。独立统计累计解码量，分段处理 chunk 正文及其 CRLF。兼容的 `parse` 仍可收集完整正文。定长、单个大 chunk、EOF 三种 1 MiB 正文均通过 1 KiB 窗口校验。
+- PR 08 合并代理路径，默认每次最多读 8 KiB。等待下游写完才继续读，HEAD、204、304 不发送任何正文帧。请求体仍有界完整读入。没有引入额外写队列或高低水位机制。
+- 新增 `upstreams[].downstream_write_timeout_ms`，默认 5000 毫秒，修改需重启。单次写或总期限在写入中到期时记录 `downstream_timeout` 并丢弃租约，上游健康与熔断均按中性结算。客户端主动断开及两种超时都用单槽池验证后续请求。进程用例在首字节后发送 SIGTERM，确认宽限期后两端关闭。
+- 默认 Debug、ASan/UBSan、TSan 分别通过 137/137，启用示例与警告即错误的 Debug 通过 148/148。11 项定向测试各重复 10 次通过。加强断开断言后再次全量验证，并对客户端断开和进程测试各重复 10 次。Go 负载工具单测通过，P0 至 P3 共 96 份压测 YAML 均通过当前 Release 的配置检查。独立本机 Compose 前四次为 A、B、A、B，停止 A 等 8 秒后连续八次由 B 返回完整 200，临时容器和网络已清理。未运行远端 CI 或部署。
+- [P3 压测与复现记录](benchmarks/p3-proxy-baseline.md)包含六组诊断、27 轮主实验和 P2/P3 同机交替对照。24 轮代理共 406,142 个完整 200，零错误。100 并发下待写正文帧峰值最高 459,200 字节，历史版本缺少该指标时标为 null。1 MiB 复用交替对照中，P2 和 P3 各两轮的平均峰值 RSS 分别为 233.32 和 9.50 MiB。
 
 ## 合并验证与远端配合
 
