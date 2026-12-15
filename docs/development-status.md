@@ -1,0 +1,110 @@
+# PulseGate 开发交接
+
+[面试故障复盘](interview-fixes.md)保留了 P1 与 P2 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
+
+**2026-12-14 · P0、P1 和 P2 前两项已分阶段提交。下一步是 PR 06，移除响应缓存。** PR 01 至 06 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+
+保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。最终代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
+
+## 在新项目接手
+
+Codex 选择 WSL Ubuntu 下的 `pulsegate`，直接使用原有 Git 工作树 `~/projects/cpp/pulsegate`。旧目录的历史测试残留已清理，远程计划以本仓库版本为准。下文路径相对 Git 根目录。
+
+```bash
+pwd -P
+git rev-parse --show-toplevel
+git status -sb
+git rev-parse HEAD
+cmake --preset debug
+cmake --build --preset debug --parallel 4
+ctest --preset debug --no-tests=error --output-on-failure \
+  -R 'HttpResponseParserTest|UpstreamPool(Policy)?Test|SingleSlotPoolTest|ReverseProxyTest|CircuitBreakerTest|AsyncHttpServerTest'
+```
+
+- 迁移时 HEAD 为 `47244f34d32a602fe860c4567d260c1bf42c9736`，分支 `docs/add-interview-demo-guide`。只检出该提交会缺少本地 P0 与交接文件。先检查工作区，避免在未保存改动时直接切换分支或重置。
+- 迁移前已有修改包括 `.gitignore`、`docs/interview-demo.md`、`benchmarks/README.md`。P0 报告、重构计划、`tools/benchmark_proxy.sh`、`tools/proxy_load.go`、`tools/proxy_load_test.go`、`tools/reproduce_proxy.py` 当时尚未提交。交接文档与代码修复分开管理，保留用户原有改动。
+- 迁移已验证 Debug 全量 **123/123**，当时定向集 **49/49**。Release 重新构建并运行六组诊断。ASan/UBSan 与 TSan 已分目录配置，迁移时未跑这两套测试。首次在新机器配置需要[构建依赖](dependencies.md)。
+- 旧路径的 15 个失效构建目录已删除。当前 Debug、Release、ASan、TSan、P0 Release 均指向新根。P0 缓存仍引用 `build/release/_deps/yaml_cpp-src`，该依赖已保留。其他预设按需重新配置。
+
+## 重现与比较
+
+运行下列命令验证工作树的 Release。诊断脚本只输出观察值，即使复现了故障也可能退出 0。读 JSON 中的 replies、upstream、access、metrics，自动验收用 CTest。
+
+```bash
+cmake --preset release
+cmake --build --preset release --target pulsegate --parallel 4
+PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.py
+```
+
+| PR 02 修复前的观察 | P1 通过条件 |
+|---|---|
+| 上游 close 返回 200、502、200、502，只有两次到达上游 | 4 次完整 200、4 条业务连接。复用对照仍为 4 次完整 200、1 条连接 |
+| A 发头后断开，B 等约 1 秒后 503。正常对照中 B 约 278 ms 完成 | 丢弃或放弃租约后及时唤醒 B。测试安排第二次正常应答，B 在获取期限内拿到新连接 |
+| 上游完整 503，客户端 503，访问日志 200，HTTP 指标 2xx | 日志记 503，HTTP 指标记 5xx，传输完整，按配置决定是否计入熔断 |
+| 上游发 200 头后正文截断，记录为成功 | 保留已发的 200，另记上游截断，关闭下游，丢弃租约，不再发送第二个响应 |
+
+## PR 02 · 连接复用与等待队列（2026-12-14 本地验证）
+
+先加测试，在旧实现确认以下失败，再修复。未添加自动重试，代理的缓冲和流式路径都保留了残留字节检查。
+
+| 回归 | 旧实现 | 修复后 |
+|---|---|---|
+| [响应解析器](../tests/unit/http_response_parser_test.cpp) | 定长正文完整且带 `Connection: close` 时 `reusable()` 返回 true | 按 HTTP/1.0 和 1.1 判定持久性，所有 Connection 字段中 close 优先。覆盖大小写、逗号列表、chunked、HEAD、EOF |
+| [单槽池](../tests/unit/upstream_pool_test.cpp) | A 丢弃或析构后，已排队的 B、C 均未获租约 | 归还、丢弃和析构在池 strand 上统一处理，依次发给 B、C。用下一次成功获取验证容量恢复 |
+| 停机 | A 持有租约，B、C 排队，停机后申请 D，回调序列为 ACCD | 完成时按值持有等待者，避免删队首后引用失效。序列为 ABCD，B、C、D 各取消一次。另覆盖先归还后停机和超时后迟归还 |
+| [双 worker 回环](../tests/integration/async_http_server_test.cpp) | close 只有 2 条业务连接。首次截断后等待者 3 秒超时 | close 和复用均 4 次完整 200，分别 4 条和 1 条连接。用队列满的拒绝响应确认已有等待者，再截断 A，等待者在新连接上收到完整 200 |
+
+- 定向 Debug 59/59。Debug、ASan/UBSan、TSan 各 133/133。上述三个回环场景各重复 30 次，90/90。沙箱内打开套接字返回 EPERM，回环验证在允许本机套接字的环境执行。
+- 请求解析器的 libFuzzer 目标仅回放仓库固定样本 `tests/testdata/http/seed.txt`。沙箱内 LeakSanitizer 退出检查受限，沙箱外重跑退出码为 0。
+- 显式指定当前 Release 跑完六组诊断，二进制 SHA-256 为 `ca1cd1a23af53566caa0ede059ae300a37babf7e127151ad7627866abfa259e0`。close 和复用与回环计数一致。Python 的 truncated 对两次请求都截断，B 已在另一条连接到达上游，约 278 ms 后读到不完整正文。第二次正常应答由 CTest 验证。
+- PR 02 完成时，完整 503 仍记录为 200 和 2xx，截断仍计上游成功。以下为 PR 03 修复结果。
+
+## PR 03 · 状态和失败归因（2026-12-14 本地验证）
+
+[流式转发](../src/http/reverse_proxy.cpp) 分别保留上游状态、下游发头结果、传输结局与复用条件。[Session](../src/http/http_server.cpp) 用实际状态记录 HTTP 指标和访问日志。日志增加 `outcome`，同时写入选定的 `upstream`。未选定端点时日志中的上游为空。开始写头后不再补发错误响应。写头未正常完成时以 0 表示没有确认发出的状态码。
+
+| 回归 | 修复前失败证据 | 修复后的行为 |
+|---|---|---|
+| 完整 503 | 客户端 503，日志 200，指标 2xx | 客户端和日志 503，HTTP 5xx，日志 complete。传输完整仍计上游 result=success。是否记健康和熔断失败由 count_5xx_as_health_failure 控制 |
+| 发头后断开或超时 | 保留 200 却记上游成功 | 保留 200，分别记 truncated 或 timeout，关闭流、丢弃租约。发头前超时返回 504 |
+| 下游最后一块写失败 | 仍计上游成功 | 记录 downstream_cancelled，健康计数保持不变。另用真实客户端在收到头后重置连接验证 |
+| 发头后抛出异常 | 200 后读到额外字节，日志 500，测试在 10 秒超时 | 直接关闭并记 200 和 local_error，不惩罚上游 |
+| 本地拒绝 | 并发上限拒绝缺少上游结果指标 | 过载、健康摘除和熔断拒绝分别记 overloaded、no_healthy_upstream 和 circuit_open |
+| 半开探测 | 一次失败重新打开后，迟到成功将熔断器误关 | 获准请求携带熔断器的代次，旧结果不能更改新状态或归还新探测名额。正常结算后解除兜底，提前退出按中性结果释放 |
+
+- Debug 定向 71/71，Debug、ASan/UBSan、TSan 全量各 140/140。8 个回环场景各重复 30 次，240/240。Compose 配置检查通过。无需修改现有配置。监控查询应区分 HTTP 状态和传输结果，原来只查 failure 的查询会漏掉细分原因。
+- Release SHA-256 为 `2502a2c0a9a0236e4b2d50dc359549396673b50d6749c033e2527447b7924203`。显式选择当前二进制跑完六组诊断。close 与 reuse 都收到 4 个完整 200。truncated 的两次不完整响应都记为 truncated。breaker 场景前两次是完整 503，后两次为 no_healthy_upstream，熔断器仍关闭。独立的熔断回环测试将健康摘除阈值设得比熔断阈值高，验证 circuit_open 和 Retry-After。
+- 重复回归命令如下。
+
+  ```bash
+  ctest --preset debug --no-tests=error --output-on-failure --timeout 15 --repeat until-fail:30 \
+    -R 'Complete503|StreamingFailures|CancelledFinal|ClientResetDuring|ExceptionAfterHeader|TruncatedResponseFrees|ReusesAnEligible|OpensFresh'
+  ```
+
+## P2 · PR 04 配置入口（2026-12-14 本地验证）
+
+- [配置迁移](config-migration.md)列出全部旧参数、三个废弃字段、默认值和回退方式。默认配置与 YAML 共用校验及唯一装配函数，检查模式在装配前退出。仅日志支持 SIGHUP 动态发布。压测脚本本来就用 YAML 启动，保留工具版本，未改 P0 或 P1 数据。
+- 先加测试。旧实现的两项配置单测和 CLI 测试失败，原因包括废弃字段被接受、配置上限超过解析器、全局限流无效和缺少检查模式。修复后 `ctest --preset debug -R 'Config(Cli|Loader|Manager)Test' --repeat until-fail:10` 通过 60/60。Debug、ASan/UBSan、TSan 全量各 143/143。CLI 测试覆盖已占用端口、上游零连接、不同来源 IP、转发原路径与查询串、连续重载和 SIGTERM 停机。
+- Release SHA-256 为 `1f037cca37e0a346b600891a551eb428a022d6a7d82a945167991bf39bafddfe`。显式指定当前二进制复测六组诊断，close 和 reuse 分别用 4 和 1 条连接，完整 503 和截断归因与 P1 一致。P0、P1 保存的各 24 份压测 YAML 均通过检查。完整 P2 性能复测留到 PR 06 后。
+- 本机 Docker 未安装 Buildx，mock 镜像改为分步复制和设置 0555 权限。独立项目使用回环随机端口验证容器配置，旧演示停 A 后出现 502。将演示中缺失服务名的 DNS 回退限制在容器内，外部域名需移除此覆盖。最终日志确认前四次 A、B、A、B，停 A 后等待 8 秒，随后 8 次均为 B 的完整 200。临时容器与网络已清理。过程见[面试复盘](interview-fixes.md)。此处没有修改网关的探测调度器。
+
+## P2 · PR 05 可选示例（2026-12-14 本地验证）
+
+- [构建迁移](config-migration.md)和[示例验证](development.md#阶段-1同步-http-基线验收)说明新目标与路径。先加 CMake 断言，旧配置报出 1 个默认示例目标和 4 处源文件依赖。9 个源文件、头文件与测试原样迁入 examples。静态文件线程池随组件迁移，配置重载线程池保留。
+- 默认 Debug 132/132。单独的 build/examples 开启示例与警告即错误，Debug 全量 143/143，其中 examples 标签 11/11。ASan/UBSan、TSan 分别开启示例后全量各 143/143，验证后恢复两个预设的本地选项为 OFF。旧目录可能残留同步二进制，当前目标以 CMake 为准。
+- Release 关闭测试、开启示例，单独构建同步程序和静态文件库成功，未引入 GoogleTest。手动启动 Debug 同步程序，随机端口 GET /health 返回 200 及 `hello world\n`。CI 的 GCC 关闭示例，Clang、两套 Sanitizer 和 clang-tidy 开启示例，尚未运行远程 CI。
+- 另用只含 Dockerfile 编译阶段所复制的工程文件的临时目录，指定本地同版本 yaml-cpp 源码，默认 Release 构建成功。显式指定该 PULSEGATE_BIN 跑六组诊断，客户端状态与正文、上游连接数、访问日志状态与 outcome 均同 PR 04。
+- Docker 构建上下文排除 examples。首次直接拉取 yaml-cpp 卡住，构建时传入 HTTPS_PROXY 后成功。本地 Compose 独立项目通过配置检查，前四次请求按 A、B、A、B 分配，停 A 等 8 秒后连续 8 次均为 B 的完整 200。临时容器和网络已清理。
+- PR 06 仍需清理缓存，当前缓存 YAML 和指标继续生效。
+
+## 合并验证与远端配合
+
+- [P1 压测报告](benchmarks/p1-proxy-baseline.md)记录 27 轮复测。24 轮代理合计 399,721 次完整 200，未观察到正文或传输异常。P2 另留同口径数据。
+- P0 的 [27 轮报告](benchmarks/p0-proxy-baseline.md) 及本地 `benchmarks/results/p0-baseline/` 保留。P0 二进制 `build/p0-release/app/pulsegate` 的 SHA-256 为 `89e9140b2efbeb45bf27a7f4c3c21dc2081762a12c93b81b8d7006998ca6b472`。两个脚本默认使用该路径。后续各阶段重建 Release，按[压测说明](../benchmarks/README.md)运行以下命令，默认新建时间戳目录。
+
+  ```bash
+  PULSEGATE_BIN="$PWD/build/release/app/pulsegate" tools/benchmark_proxy.sh
+  ```
+
+- 远端已完成独立 Linux 检出、Debug、CTest 和 P0、P1 同机复测。WSL2 与原生 Linux 分表。P0 的短连接零成功仅是故障证据，P3 性能对照优先用正确的 P1，另留 P2 数据。
+- 重构侧负责默认配置、Dockerfile、Compose、CI 与测试工具。部署侧维护独立实例、版本清单和实验结果。等 P2 移除旧字段、实现配置检查后再固定部署模板；P4 指标稳定后再固定仪表盘和告警。P5 之后按需验证分布式功能。

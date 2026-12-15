@@ -40,15 +40,12 @@ struct ServerConfig {
     std::size_t max_connections{1024};
     std::size_t max_header_bytes{16 * 1024};
     std::size_t max_body_bytes{1024 * 1024};
-    std::size_t output_high_water_bytes{4 * 1024 * 1024};
-    std::size_t output_low_water_bytes{2 * 1024 * 1024};
 };
 
 struct UpstreamConfig {
     std::string name;
     std::vector<UpstreamEndpoint> endpoints;
     ProxyLimits proxy_limits{};
-    std::size_t pool_shards{1};
 };
 
 struct RouteConfig {
@@ -65,6 +62,7 @@ struct LoggingConfig {
 
 struct Config {
     ServerConfig server;
+    std::optional<RateLimitConfig> global_rate_limit;
     std::vector<RouteConfig> routes;
     std::vector<UpstreamConfig> upstreams;
     LoggingConfig logging;

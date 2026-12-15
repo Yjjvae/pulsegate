@@ -8,6 +8,9 @@
 namespace pulsegate::http {
 
 struct HttpParserLimits {
+    static constexpr std::size_t kAbsoluteHeaderLimit = 64 * 1024;
+    static constexpr std::size_t kAbsoluteBodyLimit = 16 * 1024 * 1024;
+
     std::size_t max_request_line_bytes{8192};
     std::size_t max_header_bytes{16 * 1024};
     std::size_t max_header_count{100};

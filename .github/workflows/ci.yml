@@ -28,9 +28,11 @@ jobs:
           - compiler: gcc
             cc: gcc
             cxx: g++
+            examples: "OFF"
           - compiler: clang
             cc: clang
             cxx: clang++
+            examples: "ON"
 
     steps:
       - name: Checkout
@@ -50,10 +52,16 @@ jobs:
           cmake -S . -B build/ci-${{ matrix.compiler }} -G Ninja
           -DCMAKE_BUILD_TYPE=Debug
           -DPULSEGATE_BUILD_TESTS=ON
+          -DPULSEGATE_BUILD_EXAMPLES=${{ matrix.examples }}
           -DPULSEGATE_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         run: cmake --build build/ci-${{ matrix.compiler }} --parallel 2
+
+      - name: Validate gateway configurations
+        run: |
+          build/ci-${{ matrix.compiler }}/app/pulsegate --check-config config/pulsegate.example.yaml
+          build/ci-${{ matrix.compiler }}/app/pulsegate --check-config config/pulsegate.docker.yaml
 
       - name: Test
         run: ctest --test-dir build/ci-${{ matrix.compiler }} --output-on-failure
@@ -79,6 +87,7 @@ jobs:
           -DCMAKE_TOOLCHAIN_FILE=cmake/clang-toolchain.cmake
           -DCMAKE_BUILD_TYPE=Debug
           -DPULSEGATE_BUILD_TESTS=ON
+          -DPULSEGATE_BUILD_EXAMPLES=ON
           -DPULSEGATE_WARNINGS_AS_ERRORS=ON
           -DPULSEGATE_ENABLE_ASAN=ON
           -DPULSEGATE_ENABLE_UBSAN=ON
@@ -114,6 +123,7 @@ jobs:
           -DCMAKE_TOOLCHAIN_FILE=cmake/clang-toolchain.cmake
           -DCMAKE_BUILD_TYPE=Debug
           -DPULSEGATE_BUILD_TESTS=ON
+          -DPULSEGATE_BUILD_EXAMPLES=ON
           -DPULSEGATE_WARNINGS_AS_ERRORS=ON
           -DPULSEGATE_ENABLE_TSAN=ON
 
@@ -151,11 +161,12 @@ jobs:
           -DCMAKE_TOOLCHAIN_FILE=cmake/clang-toolchain.cmake
           -DCMAKE_BUILD_TYPE=Debug
           -DPULSEGATE_BUILD_TESTS=ON
+          -DPULSEGATE_BUILD_EXAMPLES=ON
           -DPULSEGATE_WARNINGS_AS_ERRORS=ON
 
       - name: Run clang-tidy
         run: |
-          git ls-files -z -- 'app/*.cpp' 'src/*.cpp' 'tests/*.cpp' | \
+          git ls-files -z -- 'app/*.cpp' 'src/*.cpp' 'tests/*.cpp' 'examples/*.cpp' | \
             xargs -0 -r clang-tidy -p build/ci-clang-tidy --quiet
 
   docker-compose:
@@ -185,7 +196,12 @@ jobs:
             fi
             sleep 1
           done
+          docker compose exec -T gateway pulsegate --check-config /etc/pulsegate/config.yaml
           curl --fail --silent --show-error http://127.0.0.1:8080/api/first
+          curl --fail --silent --show-error http://127.0.0.1:8080/api/second
           docker compose stop upstream-a
           sleep 8
-          curl --fail --silent --show-error http://127.0.0.1:8080/api/after-upstream-a-stop
+          for attempt in 1 2 3 4; do
+            curl --fail --silent --show-error "http://127.0.0.1:8080/api/after-upstream-a-stop-$attempt" |
+              grep -Fx 'hello from mock upstream'
+          done

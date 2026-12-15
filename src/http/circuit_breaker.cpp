@@ -12,41 +12,61 @@ CircuitBreaker::CircuitBreaker(CircuitBreakerLimits limits) : limits_(limits) {
 }
 
 bool CircuitBreaker::allowRequest(std::chrono::steady_clock::time_point now) {
+    return admit(now).has_value();
+}
+
+std::optional<std::uint64_t> CircuitBreaker::admit(std::chrono::steady_clock::time_point now) {
     std::scoped_lock lock(mutex_);
     if (state_ == CircuitState::Open) {
-        if (now < retry_at_) return false;
+        if (now < retry_at_) return std::nullopt;
         state_ = CircuitState::HalfOpen;
         probes_in_flight_ = 0;
     }
     if (state_ == CircuitState::HalfOpen) {
-        if (probes_in_flight_ >= limits_.half_open_max_probes) return false;
+        if (probes_in_flight_ >= limits_.half_open_max_probes) return std::nullopt;
         ++probes_in_flight_;
     }
-    return true;
+    return generation_;
+}
+
+void CircuitBreaker::settle(std::uint64_t generation, Outcome outcome,
+                            std::chrono::steady_clock::time_point now) {
+    std::scoped_lock lock(mutex_);
+    if (generation == generation_) apply(outcome, now);
 }
 
 void CircuitBreaker::recordSuccess() {
     std::scoped_lock lock(mutex_);
-    consecutive_failures_ = 0;
-    probes_in_flight_ = 0;
-    state_ = CircuitState::Closed;
-    retry_at_ = {};
+    apply(Outcome::Success, std::chrono::steady_clock::now());
 }
 
 void CircuitBreaker::recordFailure(std::chrono::steady_clock::time_point now) {
     std::scoped_lock lock(mutex_);
-    if (state_ == CircuitState::HalfOpen) {
-        open(now);
-        return;
-    }
-    if (state_ == CircuitState::Open) return;
-    ++consecutive_failures_;
-    if (consecutive_failures_ >= limits_.failure_threshold) open(now);
+    apply(Outcome::Failure, now);
 }
 
 void CircuitBreaker::recordNeutral() noexcept {
     std::scoped_lock lock(mutex_);
-    if (state_ == CircuitState::HalfOpen && probes_in_flight_ > 0) --probes_in_flight_;
+    apply(Outcome::Neutral, std::chrono::steady_clock::now());
+}
+
+void CircuitBreaker::apply(Outcome outcome, std::chrono::steady_clock::time_point now) {
+    if (state_ == CircuitState::Open) return;
+    if (outcome == Outcome::Neutral) {
+        if (state_ == CircuitState::HalfOpen && probes_in_flight_ > 0) --probes_in_flight_;
+        return;
+    }
+    if (outcome == Outcome::Failure) {
+        if (state_ == CircuitState::HalfOpen ||
+            ++consecutive_failures_ >= limits_.failure_threshold)
+            open(now);
+        return;
+    }
+    if (state_ == CircuitState::HalfOpen) ++generation_;
+    consecutive_failures_ = 0;
+    probes_in_flight_ = 0;
+    state_ = CircuitState::Closed;
+    retry_at_ = {};
 }
 
 CircuitBreakerSnapshot CircuitBreaker::snapshot() const {
@@ -62,6 +82,7 @@ CircuitState CircuitBreaker::state() const {
 }
 
 void CircuitBreaker::open(std::chrono::steady_clock::time_point now) noexcept {
+    ++generation_;
     state_ = CircuitState::Open;
     consecutive_failures_ = 0;
     probes_in_flight_ = 0;

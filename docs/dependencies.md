@@ -10,6 +10,7 @@
 | Boost.Asio / Boost.System | 异步 I/O、Timer、错误码 | 系统包，最低 1.83 | `libboost-dev` | BSL-1.0 |
 | Threads | 线程支持 | 操作系统提供 | CMake `Threads::Threads` | 平台组件，不随项目分发 |
 | yaml-cpp | YAML 配置解析 | 0.8.0，`f7320141120f720aecc4c32be25586e7da9eb978` | FetchContent Git revision | MIT |
+| Python 3 | CTest 命令行回环测试，仅使用标准库 | 系统解释器，网关运行时无需安装 | `python3` | PSF |
 | GoogleTest | 单元/集成测试 | 1.17.0，`52eb8108c5bdec04579160ae17225d66034bd723`，SHA-256 已校验 | FetchContent archive | BSD-3-Clause |
 
 当前没有使用 spdlog、OpenSSL、Boost.Beast、Conan 或 vcpkg。引入任何一个前，先说明它解决的实际需求，

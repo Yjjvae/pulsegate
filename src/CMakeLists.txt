@@ -59,7 +59,6 @@ target_sources(
     net/deadline.cpp
     net/endpoint.cpp
     net/listener.cpp
-    net/sync_http_server.cpp
 )
 target_include_directories(
   pulsegate_net
@@ -82,7 +81,6 @@ target_sources(
     http/headers.cpp
     http/circuit_breaker.cpp
     http/config.cpp
-    http/file_service.cpp
     http/health_checker.cpp
     http/http_parser.cpp
     http/observability.cpp
@@ -94,7 +92,6 @@ target_sources(
     http/response_cache.cpp
     http/router.cpp
     http/reverse_proxy.cpp
-    http/static_file_handler.cpp
     http/upstream_connection.cpp
     http/upstream_health.cpp
     http/upstream_pool.cpp

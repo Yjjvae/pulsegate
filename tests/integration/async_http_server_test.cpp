@@ -3,15 +3,20 @@
 #include <array>
 #include <atomic>
 #include <boost/asio/buffer.hpp>
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/read_until.hpp>
 #include <boost/asio/socket_base.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/system/system_error.hpp>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <future>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -232,13 +237,16 @@ class MockUpstream {
     std::jthread thread_;
 };
 
+enum class WriteFault { None, CancelFinalChunk, ThrowOnBody };
+
 class ProxyRunningServer {
    public:
     explicit ProxyRunningServer(
         std::vector<pulsegate::http::UpstreamEndpoint> upstreams,
         std::optional<pulsegate::http::RateLimitConfig> rate_limit = std::nullopt,
         std::optional<pulsegate::http::ResponseCacheConfig> cache = std::nullopt,
-        std::optional<pulsegate::http::ProxyLimits> proxy_limits = std::nullopt)
+        std::optional<pulsegate::http::ProxyLimits> proxy_limits = std::nullopt,
+        WriteFault fault = WriteFault::None)
         : router_(std::make_shared<pulsegate::http::Router>()),
           proxy_(std::move(upstreams),
                  [proxy_limits] {
@@ -251,17 +259,35 @@ class ProxyRunningServer {
                      return limits;
                  }()),
           server_(context_, ListenConfig{.host = "127.0.0.1", .port = 0},
-                  pulsegate::http::RouterConfig{router_}) {
-        const auto add = [this, rate_limit, cache](pulsegate::http::HttpMethod method) {
+                  pulsegate::http::RouterConfig{router_}, {},
+                  std::make_shared<pulsegate::http::Observability>(
+                      pulsegate::http::LoggerConfig{}, [log = log_](std::string_view line) {
+                          std::scoped_lock lock(log->mutex);
+                          if (log->first.empty()) log->first = line;
+                          log->ready.notify_one();
+                      })) {
+        const auto add = [this, rate_limit, cache, fault](pulsegate::http::HttpMethod method) {
             router_->add(
                 pulsegate::http::Route{
                     .method = method,
                     .pattern = "/proxy/",
                     .name = "proxy",
                     .prefix_match = true,
-                    .handler = [proxy = proxy_](pulsegate::http::RequestContext& request_context,
-                                                pulsegate::http::HttpRequest request)
+                    .handler = [proxy = proxy_, fault](
+                                   pulsegate::http::RequestContext& request_context,
+                                   pulsegate::http::HttpRequest request)
                         -> pulsegate::net::Awaitable<pulsegate::http::HttpResponse> {
+                        if (fault != WriteFault::None) {
+                            request_context.write_downstream =
+                                [fault, write = std::move(request_context.write_downstream)](
+                                    std::string bytes) -> pulsegate::net::Awaitable<bool> {
+                                if (fault == WriteFault::CancelFinalChunk && bytes == "0\r\n\r\n")
+                                    co_return false;
+                                if (fault == WriteFault::ThrowOnBody && !bytes.starts_with("HTTP/"))
+                                    throw std::runtime_error("simulated write failure");
+                                co_return co_await write(std::move(bytes));
+                            };
+                        }
                         co_return co_await proxy(request_context, std::move(request));
                     }},
                 rate_limit, cache);
@@ -271,6 +297,10 @@ class ProxyRunningServer {
         add(pulsegate::http::HttpMethod::Post);
         server_.start();
         thread_ = std::jthread([this] { context_.run(); });
+    }
+
+    void startSecondWorker() {
+        second_worker_ = std::jthread([this] { context_.run(); });
     }
 
     ~ProxyRunningServer() {
@@ -288,12 +318,31 @@ class ProxyRunningServer {
         });
     }
 
+    std::string firstLog() const {
+        std::unique_lock lock(log_->mutex);
+        log_->ready.wait_for(lock, std::chrono::seconds(2), [&] { return !log_->first.empty(); });
+        return log_->first;
+    }
+    std::string metrics() const {
+        return server_.observability()->renderPrometheus();
+    }
+    pulsegate::http::EndpointHealth health() const {
+        return proxy_.health()->snapshot()->endpoints.begin()->second;
+    }
+
    private:
-    asio::io_context context_{1};
+    struct Log {
+        std::mutex mutex;
+        std::condition_variable ready;
+        std::string first;
+    };
+    std::shared_ptr<Log> log_ = std::make_shared<Log>();
+    asio::io_context context_;
     std::shared_ptr<pulsegate::http::Router> router_;
     pulsegate::http::ReverseProxy proxy_;
     HttpServer server_;
     std::jthread thread_;
+    std::jthread second_worker_;
 };
 
 SessionLimits shortTimeoutLimits() {
@@ -709,20 +758,260 @@ TEST(AsyncHttpServerTest, ProxiesCompletePostBodyAndRoundRobinsUpstreams) {
     EXPECT_TRUE(second.request().starts_with("GET /proxy/orders HTTP/1.1\r\n"));
 }
 
+// One GET per connection. Stopping the context also interrupts an outstanding
+// accept when a broken proxy fails to send the expected number of requests.
+class ClosingUpstream {
+   public:
+    enum class Mode { Complete, Truncate, BeforeTimeout, AfterTimeout, HoldBody };
+    explicit ClosingUpstream(Mode mode = Mode::Complete) {
+        asio::co_spawn(context_, serve(mode), asio::detached);
+        worker_ = std::jthread([this] { context_.run(); });
+    }
+
+    ~ClosingUpstream() {
+        context_.stop();
+        worker_.join();
+    }
+
+    pulsegate::http::UpstreamEndpoint endpoint() const {
+        return {.host = "127.0.0.1", .service = std::to_string(port_)};
+    }
+
+    void release() {
+        asio::post(context_, [this] { gate_.expires_at(std::chrono::steady_clock::now()); });
+    }
+
+    std::atomic_size_t connections{0};
+
+   private:
+    asio::awaitable<void> serve(Mode mode) {
+        for (;;) {
+            auto socket = co_await acceptor_.async_accept(asio::use_awaitable);
+            std::string request;
+            co_await asio::async_read_until(socket, asio::dynamic_buffer(request), "\r\n\r\n",
+                                            asio::use_awaitable);
+            const bool truncate = ++connections == 1 && mode != Mode::Complete;
+            const std::string_view response =
+                truncate ? "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"
+                         : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
+            if (!truncate || mode != Mode::BeforeTimeout)
+                co_await asio::async_write(socket, asio::buffer(response), asio::use_awaitable);
+            if (truncate) {
+                boost::system::error_code ignored;
+                co_await gate_.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+                if (mode == Mode::HoldBody)
+                    co_await asio::async_write(socket, asio::buffer("OK", 2), asio::use_awaitable);
+            }
+        }
+    }
+
+    asio::io_context context_;
+    tcp::acceptor acceptor_{context_, tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0)};
+    const unsigned short port_ = acceptor_.local_endpoint().port();
+    asio::steady_timer gate_{context_, std::chrono::steady_clock::time_point::max()};
+    std::jthread worker_;
+};
+
+constexpr std::string_view kPoolRequest =
+    "GET /proxy/item HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n";
+
+TEST(AsyncHttpServerTest, Complete503PreservesStatusAndSeparatesCircuitPolicy) {
+    for (bool count : {true, false}) {
+        MockUpstream upstream({"HTTP/1.1 503 Unavailable\r\nContent-Length: 2\r\n\r\nNO"});
+        pulsegate::http::ProxyLimits limits;
+        limits.circuit_breaker.failure_threshold = 1;
+        limits.count_5xx_as_health_failure = count;
+        ProxyRunningServer gateway(
+            {{.host = "127.0.0.1", .service = std::to_string(upstream.endpoint().port())}},
+            std::nullopt, std::nullopt, limits);
+        gateway.startSecondWorker();
+        const auto response = exchange(gateway, {kPoolRequest});
+        EXPECT_TRUE(response.starts_with("HTTP/1.1 503 "));
+        EXPECT_TRUE(response.ends_with("\r\n2\r\nNO\r\n0\r\n\r\n"));
+        const auto log = gateway.firstLog();
+        EXPECT_NE(log.find("\"status\":503"), std::string::npos) << log;
+        EXPECT_NE(log.find("\"outcome\":\"complete\""), std::string::npos);
+        const auto metrics = gateway.metrics();
+        EXPECT_NE(metrics.find("status_class=\"5xx\",route=\"proxy\"} 1"), std::string::npos);
+        EXPECT_NE(metrics.find("result=\"success\"} 1"), std::string::npos);
+        EXPECT_NE(metrics.find(count ? "state=\"open\"} 1" : "state=\"closed\"} 1"),
+                  std::string::npos);
+        EXPECT_EQ(upstream.connectionCount(), 1U);
+        if (count) {
+            EXPECT_TRUE(exchange(gateway, {kPoolRequest}).ends_with("upstream circuit is open\n"));
+            EXPECT_NE(gateway.metrics().find("result=\"circuit_open\"} 1"), std::string::npos);
+        }
+    }
+}
+
+TEST(AsyncHttpServerTest, StreamingFailuresKeepCommittedStatusAndCloseWithoutSecondResponse) {
+    for (auto mode : {ClosingUpstream::Mode::Truncate, ClosingUpstream::Mode::BeforeTimeout,
+                      ClosingUpstream::Mode::AfterTimeout}) {
+        SCOPED_TRACE(static_cast<int>(mode));
+        ClosingUpstream upstream(mode);
+        pulsegate::http::ProxyLimits limits;
+        limits.response_timeout = std::chrono::milliseconds(150);
+        limits.health_thresholds.unhealthy_threshold = 1;
+        ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, std::nullopt, limits);
+        gateway.startSecondWorker();
+        const bool before = mode == ClosingUpstream::Mode::BeforeTimeout;
+        if (before) {
+            EXPECT_TRUE(exchange(gateway, {kPoolRequest}).starts_with("HTTP/1.1 504 "));
+        } else {
+            asio::io_context io;
+            tcp::socket client(io);
+            client.connect(gateway.endpoint());
+            asio::write(client, asio::buffer(kPoolRequest));
+            std::string head;
+            const auto end = asio::read_until(client, asio::dynamic_buffer(head), "\r\n\r\n");
+            ASSERT_TRUE(head.starts_with("HTTP/1.1 200 OK"));
+            EXPECT_EQ(head.size(), end);
+            if (mode == ClosingUpstream::Mode::Truncate) upstream.release();
+            EXPECT_EQ(waitForClose(client), asio::error::eof);
+        }
+        const auto log = gateway.firstLog();
+        EXPECT_NE(log.find(before ? "\"status\":504" : "\"status\":200"), std::string::npos);
+        const std::string outcome =
+            mode == ClosingUpstream::Mode::Truncate ? "truncated" : "timeout";
+        EXPECT_NE(log.find("\"outcome\":\"" + outcome + "\""), std::string::npos) << log;
+        const auto metrics = gateway.metrics();
+        EXPECT_NE(metrics.find("result=\"" + outcome + "\"} 1"), std::string::npos);
+        EXPECT_EQ(metrics.find("result=\"success\""), std::string::npos);
+        EXPECT_NE(metrics.find(before ? "status_class=\"5xx\"" : "status_class=\"2xx\""),
+                  std::string::npos);
+        EXPECT_TRUE(exchange(gateway, {kPoolRequest}).ends_with("no healthy upstream\n"));
+        EXPECT_NE(gateway.metrics().find("result=\"no_healthy_upstream\"} 1"), std::string::npos);
+        EXPECT_EQ(upstream.connections.load(), 1U);
+    }
+}
+
+TEST(AsyncHttpServerTest, CancelledFinalChunkDoesNotRewardOrPenalizeUpstream) {
+    ClosingUpstream upstream;
+    pulsegate::http::ProxyLimits limits;
+    limits.circuit_breaker.failure_threshold = 1;
+    limits.health_thresholds.unhealthy_threshold = 1;
+    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, std::nullopt, limits,
+                               WriteFault::CancelFinalChunk);
+    gateway.startSecondWorker();
+    asio::io_context io;
+    tcp::socket client(io);
+    client.connect(gateway.endpoint());
+    asio::write(client, asio::buffer(kPoolRequest));
+    std::string bytes;
+    asio::read_until(client, asio::dynamic_buffer(bytes), "\r\n\r\n2\r\nOK\r\n");
+    EXPECT_EQ(waitForClose(client), asio::error::eof);
+    const auto log = gateway.firstLog();
+    EXPECT_NE(log.find("\"outcome\":\"downstream_cancelled\""), std::string::npos);
+    EXPECT_NE(log.find("\"status\":200"), std::string::npos);
+    const auto metrics = gateway.metrics();
+    EXPECT_NE(metrics.find("result=\"downstream_cancelled\"} 1"), std::string::npos);
+    EXPECT_NE(metrics.find("state=\"closed\"} 1"), std::string::npos);
+    const auto health = gateway.health();
+    EXPECT_EQ(health.consecutive_failures, 0U);
+    EXPECT_EQ(health.consecutive_successes, 0U);
+}
+
+TEST(AsyncHttpServerTest, ClientResetDuringBodyLeavesHealthNeutral) {
+    ClosingUpstream upstream(ClosingUpstream::Mode::HoldBody);
+    ProxyRunningServer gateway({upstream.endpoint()});
+    gateway.startSecondWorker();
+    asio::io_context io;
+    tcp::socket client(io);
+    client.connect(gateway.endpoint());
+    asio::write(client, asio::buffer(kPoolRequest));
+    std::string head;
+    asio::read_until(client, asio::dynamic_buffer(head), "\r\n\r\n");
+    ASSERT_TRUE(head.starts_with("HTTP/1.1 200 OK"));
+    client.set_option(asio::socket_base::linger(true, 0));
+    client.close();
+    upstream.release();
+    const auto log = gateway.firstLog();
+    EXPECT_NE(log.find("\"outcome\":\"downstream_cancelled\""), std::string::npos) << log;
+    EXPECT_NE(gateway.metrics().find("result=\"downstream_cancelled\"} 1"), std::string::npos);
+    EXPECT_EQ(gateway.health().consecutive_failures, 0U);
+    EXPECT_EQ(gateway.health().consecutive_successes, 0U);
+}
+
+TEST(AsyncHttpServerTest, ExceptionAfterHeaderNeverWritesSecondResponse) {
+    ClosingUpstream upstream;
+    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, std::nullopt, std::nullopt,
+                               WriteFault::ThrowOnBody);
+    asio::io_context io;
+    tcp::socket client(io);
+    client.connect(gateway.endpoint());
+    asio::write(client, asio::buffer(kPoolRequest));
+    std::string head;
+    const auto end = asio::read_until(client, asio::dynamic_buffer(head), "\r\n\r\n");
+    ASSERT_TRUE(head.starts_with("HTTP/1.1 200 OK"));
+    EXPECT_EQ(head.size(), end);
+    EXPECT_EQ(waitForClose(client), asio::error::eof);
+    const auto log = gateway.firstLog();
+    EXPECT_NE(log.find("\"outcome\":\"local_error\""), std::string::npos) << log;
+    EXPECT_NE(log.find("\"status\":200"), std::string::npos);
+    EXPECT_EQ(gateway.health().consecutive_failures, 0U);
+}
+
+TEST(AsyncHttpServerTest, OpensFreshConnectionAfterEachExplicitClose) {
+    ClosingUpstream upstream;
+    ProxyRunningServer gateway({upstream.endpoint()});
+    gateway.startSecondWorker();
+    for (int i = 0; i < 4; ++i) {
+        const auto response = exchange(gateway, {kPoolRequest});
+        EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        EXPECT_TRUE(response.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+    }
+    EXPECT_EQ(upstream.connections.load(), 4U);
+}
+
+TEST(AsyncHttpServerTest, TruncatedResponseFreesSlotForQueuedRequest) {
+    ClosingUpstream upstream(ClosingUpstream::Mode::Truncate);
+    pulsegate::http::ProxyLimits limits;
+    limits.pool_limits.max_connections = limits.pool_limits.max_idle_connections = 1;
+    limits.pool_limits.max_waiters = 1;
+    limits.pool_limits.acquire_timeout = std::chrono::seconds(3);
+    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, std::nullopt, limits);
+    gateway.startSecondWorker();
+    asio::io_context context;
+    tcp::socket first(context);
+    first.connect(gateway.endpoint());
+    asio::write(first, asio::buffer(kPoolRequest));
+    std::string head;
+    asio::read_until(first, asio::dynamic_buffer(head), "\r\n\r\n");
+    ASSERT_TRUE(head.starts_with("HTTP/1.1 200 OK\r\n"));
+
+    // A holds the only lease. Of two contenders, one must be queued before
+    // the other can receive the queue-full rejection.
+    auto send = [&] { return exchange(gateway, {kPoolRequest}); };
+    auto left = std::async(std::launch::async, send);
+    auto right = std::async(std::launch::async, send);
+    auto ready = [](auto& f) {
+        return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    };
+    const bool rejected = waitUntil([&] { return ready(left) || ready(right); });
+    if (ready(right)) std::swap(left, right);
+    upstream.release();
+    ASSERT_TRUE(rejected);
+    EXPECT_TRUE(left.get().starts_with("HTTP/1.1 503 "));
+    EXPECT_EQ(waitForClose(first), asio::error::eof);
+    const auto response = right.get();
+    EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
+    EXPECT_TRUE(response.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+    EXPECT_EQ(upstream.connections.load(), 2U);
+}
+
 TEST(AsyncHttpServerTest, ReusesAnEligibleUpstreamConnectionAcrossTransactions) {
     MockUpstream upstream(
-        {"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nOK"}, 2);
+        {"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nOK"}, 4);
     const auto endpoint = upstream.endpoint();
     ProxyRunningServer gateway(
         {{.host = endpoint.address().to_string(), .service = std::to_string(endpoint.port())}});
 
-    const auto first =
-        exchange(gateway, {"GET /proxy/first HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n"});
-    const auto second = exchange(
-        gateway, {"GET /proxy/second HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n"});
-
-    EXPECT_TRUE(first.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
-    EXPECT_TRUE(second.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+    gateway.startSecondWorker();
+    for (int i = 0; i < 4; ++i) {
+        const auto response = exchange(gateway, {kPoolRequest});
+        EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        EXPECT_TRUE(response.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+    }
     EXPECT_TRUE(waitUntil([&upstream] { return upstream.received(); }));
     EXPECT_EQ(upstream.connectionCount(), 1U);
 }
@@ -784,7 +1073,7 @@ TEST(AsyncHttpServerTest, CircuitOpenRejectsBeforeAFourthFailureReachesUpstream)
                           3);
     const auto endpoint = upstream.endpoint();
     pulsegate::http::ProxyLimits limits;
-    limits.health_thresholds = {.healthy_threshold = 1, .unhealthy_threshold = 3};
+    limits.health_thresholds = {.healthy_threshold = 1, .unhealthy_threshold = 4};
     limits.circuit_breaker = {
         .failure_threshold = 3, .cooldown = std::chrono::seconds(5), .half_open_max_probes = 1};
     limits.pool_limits.max_connections = 1;
@@ -858,6 +1147,7 @@ TEST(AsyncHttpServerTest, InFlightLimitRejectsBeforeSecondRequestReachesUpstream
     EXPECT_NE(first_response.find("HTTP/1.1 200 OK\r\n"), std::string::npos);
     EXPECT_NE(rejected.find("HTTP/1.1 503 Service Unavailable\r\n"), std::string::npos);
     EXPECT_NE(rejected.find("retry-after: 1\r\n"), std::string::npos);
+    EXPECT_NE(gateway.metrics().find("result=\"overloaded\"} 1"), std::string::npos);
     EXPECT_EQ(upstream.request().find("GET /proxy/second"), std::string::npos);
 }
 

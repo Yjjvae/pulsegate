@@ -63,11 +63,13 @@ enum class ProxyError {
     ConnectTimeout,
     ResponseTimeout,
     UpstreamProtocol,
+    UpstreamTruncated,
     UpstreamBodyTooLarge,
     NoHealthyUpstream,
     CircuitOpen,
     Overloaded,
     Cancelled,
+    LocalFailure,
     UnsupportedRequest
 };
 
@@ -77,6 +79,9 @@ struct ProxyResult {
     UpstreamEndpoint upstream;
     bool reusable{false};
     int upstream_status{0};
+    // Zero until the downstream header write completes. A partial write
+    // still forbids sending an error response (response.already_written).
+    int sent_status{0};
 };
 
 [[nodiscard]] std::string serializeUpstreamRequest(const HttpRequest& request,

@@ -309,8 +309,9 @@ net::Awaitable<void> HttpSession::run() {
                                                  .duration = duration,
                                                  .bytes_in = bytes_in,
                                                  .bytes_out = response_bytes_,
-                                                 .upstream = {},
-                                                 .cache_status = context.cache_status})) {
+                                                 .upstream = std::move(context.upstream),
+                                                 .cache_status = context.cache_status,
+                                                 .outcome = std::move(context.proxy_outcome)})) {
             observability_->metrics().recordLogDrop();
         }
         served_request_ = true;

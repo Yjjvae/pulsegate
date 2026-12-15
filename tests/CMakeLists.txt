@@ -13,7 +13,6 @@ target_sources(
     unit/response_cache_test.cpp
     unit/router_test.cpp
     unit/reverse_proxy_test.cpp
-    unit/static_file_handler_test.cpp
   unit/upstream_health_test.cpp
   unit/health_checker_test.cpp
   unit/upstream_pool_test.cpp
@@ -36,25 +35,6 @@ gtest_discover_tests(
   DISCOVERY_MODE PRE_TEST
 )
 
-add_executable(pulsegate_integration_tests)
-
-target_sources(
-  pulsegate_integration_tests
-  PRIVATE
-    integration/sync_http_server_test.cpp
-)
-target_link_libraries(
-  pulsegate_integration_tests
-  PRIVATE
-    PulseGate::net
-    GTest::gtest_main
-)
-
-gtest_discover_tests(
-  pulsegate_integration_tests
-  DISCOVERY_MODE PRE_TEST
-)
-
 add_executable(pulsegate_async_integration_tests)
 
 target_sources(
@@ -73,3 +53,29 @@ gtest_discover_tests(
   pulsegate_async_integration_tests
   DISCOVERY_MODE PRE_TEST
 )
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(
+  NAME ConfigCliTest
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/integration/config_cli_test.py"
+          "$<TARGET_FILE:pulsegate>"
+)
+set_tests_properties(ConfigCliTest PROPERTIES TIMEOUT 30)
+
+# Check the generated target graph even in incremental builds with stale binaries.
+foreach(target IN ITEMS pulsegate_sync_server pulsegate_sync_baseline pulsegate_static_files pulsegate_example_tests)
+  if(PULSEGATE_BUILD_EXAMPLES AND NOT TARGET ${target})
+    message(SEND_ERROR "Missing optional example target: ${target}")
+  elseif(NOT PULSEGATE_BUILD_EXAMPLES AND TARGET ${target})
+    message(SEND_ERROR "Unexpected example target in default build: ${target}")
+  endif()
+endforeach()
+
+foreach(target IN ITEMS pulsegate_net pulsegate_http pulsegate_unit_tests)
+  get_target_property(sources ${target} SOURCES)
+  foreach(source IN LISTS sources)
+    if(source MATCHES "(^|/)(sync_http_server|file_service|static_file_handler)(_test)?[.]cpp$")
+      message(SEND_ERROR "${target} still compiles example source: ${source}")
+    endif()
+  endforeach()
+endforeach()

@@ -157,7 +157,7 @@ std::string AsyncLogger::format(const RequestLog& entry) const {
                " duration_us=" + std::to_string(entry.duration.count()) +
                " bytes_in=" + std::to_string(entry.bytes_in) +
                " bytes_out=" + std::to_string(entry.bytes_out) + " upstream=" + entry.upstream +
-               " cache=" + entry.cache_status;
+               " cache=" + entry.cache_status + " outcome=" + entry.outcome;
     }
     return "{\"level\":\"info\",\"request_id\":\"" + jsonEscape(entry.request_id) +
            "\",\"method\":\"" + jsonEscape(entry.method) + "\",\"target\":\"" +
@@ -165,7 +165,8 @@ std::string AsyncLogger::format(const RequestLog& entry) const {
            ",\"duration_us\":" + std::to_string(entry.duration.count()) +
            ",\"bytes_in\":" + std::to_string(entry.bytes_in) +
            ",\"bytes_out\":" + std::to_string(entry.bytes_out) + ",\"upstream\":\"" +
-           jsonEscape(entry.upstream) + "\",\"cache\":\"" + jsonEscape(entry.cache_status) + "\"}";
+           jsonEscape(entry.upstream) + "\",\"cache\":\"" + jsonEscape(entry.cache_status) +
+           "\",\"outcome\":\"" + jsonEscape(entry.outcome) + "\"}";
 }
 
 void MetricsRegistry::recordHttp(std::string_view method, int status, std::string_view route,
@@ -324,7 +325,8 @@ std::string MetricsRegistry::escapedLabel(std::string_view value) {
     return jsonEscape(value);
 }
 
-Observability::Observability(LoggerConfig config) : logger_(std::move(config)) {}
+Observability::Observability(LoggerConfig config, AsyncLogger::Sink sink)
+    : logger_(std::move(config), std::move(sink)) {}
 MetricsRegistry& Observability::metrics() noexcept {
     return metrics_;
 }

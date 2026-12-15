@@ -1,5 +1,7 @@
 # Local development
 
+开发版的主程序启动方式与旧参数映射见[配置迁移](config-migration.md)。
+
 ## 从空目录初始化 Git
 
 ```bash
@@ -47,22 +49,18 @@ git status --short
 
 ## 阶段 1：同步 HTTP 基线验收
 
-构建并运行自动测试：
+示例默认关闭。以下命令只构建同步程序、示例测试及其依赖。示例测试覆盖同步服务器和静态文件处理器。
 
 ```bash
-cmake --preset debug
-cmake --build --preset debug
-ctest --preset debug --output-on-failure
+cmake --preset debug -B build/examples -DPULSEGATE_BUILD_EXAMPLES=ON
+cmake --build build/examples --parallel 4 --target pulsegate_sync_baseline pulsegate_example_tests
+ctest --test-dir build/examples -L examples --no-tests=error --output-on-failure
 
-cmake --preset asan
-cmake --build --preset asan
-ctest --preset asan --output-on-failure
-```
+cmake --preset asan -B build/asan-examples -DPULSEGATE_BUILD_EXAMPLES=ON
+cmake --build build/asan-examples --parallel 4 --target pulsegate_example_tests
+ctest --test-dir build/asan-examples -L examples --no-tests=error --output-on-failure
 
-手工启动服务器：
-
-```bash
-./build/debug/app/pulsegate_sync_baseline --listen 127.0.0.1:8080
+./build/examples/examples/pulsegate_sync_baseline --listen 127.0.0.1:8080
 ```
 
 保持服务器运行，另开一个终端发送请求：
@@ -77,7 +75,7 @@ curl --noproxy '*' --include http://127.0.0.1:8080/health
 - `Content-Type` 为 `text/plain`；
 - `Content-Length` 为 `12`；
 - Body 为 `hello world\n`；
-- 自动测试共 11 项并全部通过；
+- 9 项同步测试与 2 项静态文件测试全部通过；
 - ASan/UBSan 没有报告内存错误或未定义行为。
 
 按 `Ctrl+C` 停止同步服务器。本阶段服务是刻意保留的串行基线：一个慢客户端会
@@ -101,7 +99,7 @@ ctest --preset asan --output-on-failure
 手工运行当前异步主程序：
 
 ```bash
-./build/debug/app/pulsegate --listen 127.0.0.1:8080
+./build/debug/app/pulsegate
 curl --noproxy '*' --include http://127.0.0.1:8080/healthz
 ```
 
@@ -175,7 +173,7 @@ ctest --preset tsan --output-on-failure
 启动 4 个 I/O worker：
 
 ```bash
-./build/debug/app/pulsegate --listen 127.0.0.1:8080 --threads 4
+./build/debug/app/pulsegate --config config/pulsegate.example.yaml
 curl --noproxy '*' --include http://127.0.0.1:8080/healthz
 ```
 
@@ -189,7 +187,7 @@ ctest --test-dir build/debug \
 
 预期结果：
 
-- `--threads` 必须是正整数；`AsioRuntime(0)` 在启动前拒绝配置；
+- `server.io_threads` 必须是正整数；`AsioRuntime(0)` 在启动前拒绝配置；
 - 1、2、4 worker 的 HTTP 行为一致；
 - 每个接受到的 socket 使用独立 Session strand，因此同一 pipelined Session 的 handler
   最大并发数为 1；不同 Session 能在多个 worker 上并行推进；
@@ -210,23 +208,17 @@ cmake --build --preset debug
 ctest --preset debug --output-on-failure
 
 ctest --test-dir build/debug \
-  -R 'RouterTest|StaticFileHandlerTest|AsyncHttpServerTest.ServesDefaultAsyncRoutes' \
+  -R 'RouterTest|AsyncHttpServerTest.ServesDefaultAsyncRoutes' \
   --output-on-failure
 ```
 
-手工准备一个非敏感目录并启动静态资源路由：
+主程序已停止注册静态资源路由，静态文件处理由阶段 1 的可选示例测试覆盖。验证默认路由时，在不同终端启动网关和客户端。
 
 ```bash
-mkdir -p /tmp/pulsegate-public
-printf 'hello static\n' > /tmp/pulsegate-public/index.txt
-./build/debug/app/pulsegate --listen 127.0.0.1:8080 --threads 4 \
-  --document-root /tmp/pulsegate-public
-
+./build/debug/app/pulsegate
 curl --noproxy '*' --include http://127.0.0.1:8080/livez
 curl --noproxy '*' --include http://127.0.0.1:8080/api/version
 curl --noproxy '*' --include -X POST --data-binary 'hello' http://127.0.0.1:8080/echo
-curl --noproxy '*' --include http://127.0.0.1:8080/static/index.txt
-curl --noproxy '*' --path-as-is --include http://127.0.0.1:8080/static/%2e%2e/secret
 ```
 
 预期结果：
@@ -234,13 +226,6 @@ curl --noproxy '*' --path-as-is --include http://127.0.0.1:8080/static/%2e%2e/se
 - Router 匹配和 404/405 在无 socket 的单元测试中验证；每个响应都有 `X-Request-Id`；
 - `/livez` 返回 `alive\n`，`/readyz` 返回 `ready\n`，`POST /echo` 可接收拆分 Body；
 - handler 异常映射为 500，不会终止 `io_context` worker；
-- `/static/*` 在专用有界文件池读取，普通文件有 MIME、`Content-Length` 与 HEAD 语义；
-- `..`、`%2e%2e`、NUL、反斜杠和 root 外符号链接返回 403；不存在为 404、超限为 413、
-  文件队列满为 503；
-- 静态文件 root 在启动期校验，生产环境不要把项目根目录或用户主目录作为 document root。
-
-`curl` 默认会在请求发送前规范化部分路径；验证编码 `..` 时必须使用 `--path-as-is`，否则
-服务端看到的是已变成 `/secret` 的路径，得到 404 并不能证明 traversal 防护生效。
 
 ## 阶段 6：协程式反向代理验收
 
@@ -260,8 +245,7 @@ ctest --test-dir build/debug \
 python3 tools/mock_upstream.py --port 9001 --name upstream-a
 python3 tools/mock_upstream.py --port 9002 --name upstream-b --chunked
 
-./build/debug/app/pulsegate --listen 127.0.0.1:8080 --threads 4 \
-  --proxy-upstream 127.0.0.1:9001 --proxy-upstream 127.0.0.1:9002
+./build/debug/app/pulsegate --config config/pulsegate.example.yaml
 curl --noproxy '*' --include http://127.0.0.1:8080/proxy/orders
 curl --noproxy '*' --include -X POST --data-binary 'hello proxy' \
   http://127.0.0.1:8080/proxy/orders

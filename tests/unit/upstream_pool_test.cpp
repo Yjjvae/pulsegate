@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <boost/asio/bind_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
@@ -11,6 +12,7 @@
 
 namespace pulsegate::http {
 namespace {
+namespace asio = boost::asio;
 
 TEST(UpstreamPoolPolicyTest, ReusesReturnedConnectionExclusively) {
     UpstreamPoolPolicy pool({.max_connections = 2, .max_idle_connections = 2, .max_reuses = 3});
@@ -173,6 +175,115 @@ TEST(UpstreamPoolTest, StopCompletesQueuedAcquireWithOperationAborted) {
     stopper.get();
     EXPECT_EQ(waiter.get(), boost::asio::error::operation_aborted);
     first = {};
+}
+
+class SingleSlotPoolTest : public testing::Test {
+   protected:
+    void SetUp() override {
+        acquire('A');
+        context.poll();
+        ASSERT_TRUE(held.valid());
+        first_id = held.connectionId();
+        acquire('B');
+        acquire('C');
+        // Drain all ready work, including both strand posts, without waiting for timers.
+        context.poll();
+        ASSERT_EQ(completed, "A");
+    }
+
+    void acquire(char name) {
+        pool->asyncAcquire(asio::bind_executor(
+            context.get_executor(), [this, name](net::ErrorCode error, UpstreamLease lease) {
+                completed += name;
+                errors.push_back(error);
+                EXPECT_EQ(lease.valid(), !error);
+                if (lease.valid()) {
+                    EXPECT_FALSE(held.valid());
+                    held = std::move(lease);
+                }
+            }));
+    }
+
+    void checkFifo(bool reused) {
+        context.poll();
+        ASSERT_EQ(completed, "AB");
+        ASSERT_TRUE(held.valid());
+        EXPECT_EQ(held.connectionId() == first_id, reused);
+        pool->releaseReusable(std::move(held));
+        context.poll();
+        ASSERT_EQ(completed, "ABC");
+        ASSERT_TRUE(held.valid());
+        pool->discard(std::move(held), DiscardReason::ProtocolError);
+        acquire('D');
+        context.poll();
+        EXPECT_TRUE(held.valid());
+        pool->releaseReusable(std::move(held));
+        pool->stop();
+        context.run();
+        EXPECT_EQ(completed, "ABCD");
+        for (const auto& error : errors) EXPECT_FALSE(error);
+    }
+
+    asio::io_context context;
+    std::shared_ptr<UpstreamPool> pool = std::make_shared<UpstreamPool>(
+        context.get_executor(), PoolLimits{.max_connections = 1,
+                                           .max_idle_connections = 1,
+                                           .max_waiters = 2,
+                                           .acquire_timeout = std::chrono::milliseconds(250)});
+    UpstreamLease held;
+    std::uint64_t first_id{};
+    std::string completed;
+    std::vector<net::ErrorCode> errors;
+};
+
+TEST_F(SingleSlotPoolTest, ReturnServesWaitersInOrder) {
+    pool->releaseReusable(std::move(held));
+    checkFifo(true);
+}
+
+TEST_F(SingleSlotPoolTest, DiscardServesWaitersInOrder) {
+    pool->discard(std::move(held), DiscardReason::ProtocolError);
+    checkFifo(false);
+}
+
+TEST_F(SingleSlotPoolTest, AbandonServesWaitersInOrder) {
+    { auto abandoned = std::move(held); }
+    checkFifo(false);
+}
+
+TEST_F(SingleSlotPoolTest, StopBeforeReturnAbortsExistingAndNewWaitersOnce) {
+    pool->stop();
+    pool->releaseReusable(std::move(held));
+    acquire('D');
+    context.run();
+    ASSERT_EQ(completed, "ABCD");
+    for (std::size_t i = 1; i < errors.size(); ++i)
+        EXPECT_EQ(errors[i], asio::error::operation_aborted);
+}
+
+TEST_F(SingleSlotPoolTest, ReturnBeforeStopGrantsOnlyFirstWaiter) {
+    pool->releaseReusable(std::move(held));
+    pool->stop();
+    context.run();
+    ASSERT_EQ(completed, "ABC");
+    EXPECT_FALSE(errors[1]);
+    EXPECT_EQ(errors[2], asio::error::operation_aborted);
+    EXPECT_EQ(held.connectionId(), first_id);
+    context.restart();
+    pool->releaseReusable(std::move(held));
+    context.run();
+}
+
+TEST_F(SingleSlotPoolTest, ExpiredWaitersCannotReceiveLateReturn) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (completed.size() < 3 && context.run_one_until(deadline) != 0) {
+    }
+    pool->releaseReusable(std::move(held));
+    pool->stop();
+    context.run();
+    ASSERT_TRUE(completed == "ABC" || completed == "ACB") << completed;
+    EXPECT_EQ(errors[1], asio::error::timed_out);
+    EXPECT_EQ(errors[2], asio::error::timed_out);
 }
 
 }  // namespace

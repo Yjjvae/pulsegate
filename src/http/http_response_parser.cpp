@@ -147,7 +147,7 @@ bool HttpResponseParser::messageComplete() const noexcept {
     return state_ == ResponseParseState::Complete;
 }
 bool HttpResponseParser::reusable() const noexcept {
-    return messageComplete() && !eof_delimited_ && !response_.close_connection;
+    return messageComplete() && persistent_ && !eof_delimited_ && !response_.close_connection;
 }
 bool HttpResponseParser::chunked() const noexcept {
     return chunked_;
@@ -173,12 +173,14 @@ void HttpResponseParser::reset(bool head_request) {
     header_count_ = 0;
     head_request_ = head_request;
     chunked_ = false;
+    persistent_ = false;
     eof_delimited_ = false;
     error_result_ = ResponseParseResult::BadResponse;
 }
 
 ResponseParseResult HttpResponseParser::parseStatusLine(std::string_view line) {
-    if (!line.starts_with("HTTP/1.")) return ResponseParseResult::BadResponse;
+    persistent_ = line.starts_with("HTTP/1.1 ");
+    if (!persistent_ && !line.starts_with("HTTP/1.0 ")) return ResponseParseResult::BadResponse;
     const auto first = line.find(' ');
     if (first == std::string_view::npos || line.size() < first + 5)
         return ResponseParseResult::BadResponse;
@@ -227,6 +229,15 @@ ResponseParseResult HttpResponseParser::finishHeaders() {
     }
     if (response_.status_code == 101) {
         return ResponseParseResult::UnsupportedTransferEncoding;
+    }
+    // Connection options apply only to this hop. A close token overrides
+    // keep-alive even when they occur in different fields.
+    for (const auto value : response_.headers.values("connection")) {
+        if (containsToken(value, "close")) {
+            persistent_ = false;
+            break;
+        }
+        if (containsToken(value, "keep-alive")) persistent_ = true;
     }
     if (head_request_ || noBodyStatus(response_.status_code)) {
         state_ = ResponseParseState::Complete;

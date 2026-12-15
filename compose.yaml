@@ -9,6 +9,9 @@ services:
       - "8080:8080"
     volumes:
       - ./config/pulsegate.docker.yaml:/etc/pulsegate/config.yaml:ro
+    # Demo backends use Docker service discovery only. Keep missing service
+    # names off the host DNS path. Remove this override for external upstreams.
+    dns: ["127.0.0.1"]
     depends_on:
       upstream-a:
         condition: service_healthy

@@ -71,6 +71,7 @@ class HttpResponseParser {
     std::size_t header_count_{0};
     bool head_request_{false};
     bool chunked_{false};
+    bool persistent_{false};
     bool eof_delimited_{false};
     ResponseParseResult error_result_{ResponseParseResult::BadResponse};
 };

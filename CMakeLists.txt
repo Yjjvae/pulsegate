@@ -8,6 +8,7 @@ project(
 )
 
 option(PULSEGATE_BUILD_TESTS "Build PulseGate tests" ON)
+option(PULSEGATE_BUILD_EXAMPLES "Build the sync server and static file examples" OFF)
 option(PULSEGATE_BUILD_FUZZERS "Build libFuzzer targets (Clang only)" OFF)
 option(PULSEGATE_WARNINGS_AS_ERRORS "Treat project warnings as errors" OFF)
 option(PULSEGATE_ENABLE_ASIO_HANDLER_TRACKING "Enable verbose Boost.Asio handler tracing" OFF)
@@ -32,6 +33,13 @@ add_subdirectory(app)
 if(PULSEGATE_BUILD_TESTS)
   include(CTest)
   enable_testing()
+endif()
+
+if(PULSEGATE_BUILD_EXAMPLES)
+  add_subdirectory(examples)
+endif()
+
+if(PULSEGATE_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 

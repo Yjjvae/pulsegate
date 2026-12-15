@@ -39,7 +39,7 @@ void UpstreamLease::abandon() noexcept {
     if (!connection_ || explicitly_returned_) return;
     explicitly_returned_ = true;
     if (const auto owner = owner_.lock()) {
-        owner->discardAbandoned(std::move(connection_));
+        owner->discard(UpstreamLease(std::move(connection_)), DiscardReason::LeaseAbandoned);
     } else {
         connection_.reset();
     }
@@ -132,52 +132,41 @@ UpstreamPool::UpstreamPool(net::asio::any_io_executor executor, UpstreamEndpoint
       cleanup_timer_(strand_) {}
 
 void UpstreamPool::releaseReusable(UpstreamLease lease) {
+    returnLease(std::move(lease), std::nullopt);
+}
+
+void UpstreamPool::discard(UpstreamLease lease, DiscardReason reason) {
+    returnLease(std::move(lease), reason);
+}
+
+void UpstreamPool::returnLease(UpstreamLease lease, std::optional<DiscardReason> reason) {
+    if (!lease.valid()) return;
     const auto self = shared_from_this();
-    net::asio::post(strand_, [self, lease = std::move(lease)]() mutable {
+    net::asio::post(strand_, [self, lease = std::move(lease), reason]() mutable {
         lease.markReturned();
-        self->policy_.releaseReusable(std::move(lease));
-        self->satisfyOneWaiter();
+        if (reason || self->stopping_) {
+            if (lease.connection_->transport) lease.connection_->transport->cancelAndClose();
+            self->policy_.discard(std::move(lease), reason.value_or(DiscardReason::PoolStopping));
+        } else {
+            self->policy_.releaseReusable(std::move(lease));
+        }
+        if (self->stopping_ || self->waiters_.empty()) return;
+        auto next = self->policy_.acquire();
+        if (!next.valid()) return;
+        self->attachTransport(next);
+        next.attachOwner(self);
+        self->completeWaiter(self->waiters_.front(), {}, std::move(next));
     });
 }
 
-void UpstreamPool::completeWaiter(const std::shared_ptr<Waiter>& waiter, net::ErrorCode error,
+// Own the waiter across erase, including when the caller passed waiters_.front().
+void UpstreamPool::completeWaiter(std::shared_ptr<Waiter> waiter, net::ErrorCode error,
                                   UpstreamLease lease) {
     if (waiter->done) return;
     waiter->done = true;
     waiter->timer->cancel();
     std::erase(waiters_, waiter);
     waiter->complete(error, std::move(lease));
-}
-
-void UpstreamPool::satisfyOneWaiter() {
-    while (!waiters_.empty()) {
-        const auto waiter = waiters_.front();
-        auto lease = policy_.acquire();
-        if (!lease.valid()) return;
-        attachTransport(lease);
-        lease.attachOwner(weak_from_this());
-        completeWaiter(waiter, {}, std::move(lease));
-        return;
-    }
-}
-
-void UpstreamPool::discard(UpstreamLease lease, DiscardReason reason) {
-    const auto self = shared_from_this();
-    net::asio::post(strand_, [self, lease = std::move(lease), reason]() mutable {
-        if (lease.connection_ && lease.connection_->transport) {
-            lease.connection_->transport->cancelAndClose();
-        }
-        lease.markReturned();
-        self->policy_.discard(std::move(lease), reason);
-    });
-}
-
-void UpstreamPool::discardAbandoned(std::shared_ptr<UpstreamConnectionRecord> connection) {
-    const auto self = shared_from_this();
-    net::asio::post(strand_, [self, connection = std::move(connection)]() mutable {
-        if (connection->transport) connection->transport->cancelAndClose();
-        self->policy_.discard(UpstreamLease(std::move(connection)), DiscardReason::LeaseAbandoned);
-    });
 }
 
 void UpstreamPool::attachTransport(UpstreamLease& lease) {

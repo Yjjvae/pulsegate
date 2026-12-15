@@ -41,6 +41,7 @@ COPY --from=build /src/build/release/app/pulsegate /usr/local/bin/pulsegate
 COPY config/pulsegate.docker.yaml /etc/pulsegate/config.yaml
 
 USER 10001:10001
+RUN pulsegate --check-config /etc/pulsegate/config.yaml
 EXPOSE 8080
 STOPSIGNAL SIGTERM
 
@@ -57,7 +58,8 @@ RUN apt-get update \
     && useradd --system --uid 10001 --gid mock \
         --home-dir /nonexistent --shell /usr/sbin/nologin mock
 
-COPY --chmod=0555 tools/mock_upstream.py /usr/local/bin/mock_upstream.py
+COPY tools/mock_upstream.py /usr/local/bin/mock_upstream.py
+RUN chmod 0555 /usr/local/bin/mock_upstream.py
 
 USER 10001:10001
 EXPOSE 9000
