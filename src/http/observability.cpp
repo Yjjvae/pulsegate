@@ -157,7 +157,7 @@ std::string AsyncLogger::format(const RequestLog& entry) const {
                " duration_us=" + std::to_string(entry.duration.count()) +
                " bytes_in=" + std::to_string(entry.bytes_in) +
                " bytes_out=" + std::to_string(entry.bytes_out) + " upstream=" + entry.upstream +
-               " cache=" + entry.cache_status + " outcome=" + entry.outcome;
+               " outcome=" + entry.outcome;
     }
     return "{\"level\":\"info\",\"request_id\":\"" + jsonEscape(entry.request_id) +
            "\",\"method\":\"" + jsonEscape(entry.method) + "\",\"target\":\"" +
@@ -165,8 +165,7 @@ std::string AsyncLogger::format(const RequestLog& entry) const {
            ",\"duration_us\":" + std::to_string(entry.duration.count()) +
            ",\"bytes_in\":" + std::to_string(entry.bytes_in) +
            ",\"bytes_out\":" + std::to_string(entry.bytes_out) + ",\"upstream\":\"" +
-           jsonEscape(entry.upstream) + "\",\"cache\":\"" + jsonEscape(entry.cache_status) +
-           "\",\"outcome\":\"" + jsonEscape(entry.outcome) + "\"}";
+           jsonEscape(entry.upstream) + "\",\"outcome\":\"" + jsonEscape(entry.outcome) + "\"}";
 }
 
 void MetricsRegistry::recordHttp(std::string_view method, int status, std::string_view route,
@@ -198,10 +197,6 @@ void MetricsRegistry::recordUpstream(std::string_view upstream, std::string_view
     ++upstream_requests_[labels];
     if (connect_duration.count() > 0)
         updateHistogram(upstream_connect_duration_[labels], connect_duration);
-}
-void MetricsRegistry::recordCache(std::string_view result) {
-    std::scoped_lock lock(mutex_);
-    ++cache_requests_["result=\"" + escapedLabel(result) + "\""];
 }
 void MetricsRegistry::recordRateLimitRejection(std::string_view route) {
     std::scoped_lock lock(mutex_);
@@ -270,13 +265,6 @@ std::string MetricsRegistry::renderPrometheus() const {
     output.append("# TYPE pulsegate_upstream_connect_duration_seconds histogram\n");
     for (const auto& [labels, value] : upstream_connect_duration_)
         renderHistogram(output, "pulsegate_upstream_connect_duration_seconds", labels, value);
-    output.append("# TYPE pulsegate_cache_requests_total counter\n");
-    for (const auto& [labels, value] : cache_requests_)
-        output.append("pulsegate_cache_requests_total{")
-            .append(labels)
-            .append("} ")
-            .append(std::to_string(value))
-            .push_back('\n');
     output.append("# TYPE pulsegate_rate_limit_rejections_total counter\n");
     for (const auto& [labels, value] : rate_limit_rejections_)
         output.append("pulsegate_rate_limit_rejections_total{")

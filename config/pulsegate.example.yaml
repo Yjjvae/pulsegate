@@ -27,12 +27,6 @@ routes:
       requests_per_second: 1000
       burst: 200
       per_client: false
-    cache:
-      enabled: true
-      ttl_ms: 1000
-      max_object_bytes: 262144
-      max_bytes: 4194304
-      shards: 16
 
 upstreams:
   - name: demo

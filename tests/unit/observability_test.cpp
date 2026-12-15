@@ -31,6 +31,20 @@ TEST(AsyncLoggerTest, UsesBoundedQueueAndCountsDroppedAccessLogs) {
     release_sink.set_value();
 }
 
+TEST(AsyncLoggerTest, OmitsCacheFromBothAccessLogFormats) {
+    for (const bool json : {true, false}) {
+        std::string output;
+        {
+            AsyncLogger logger({.level = LogLevel::Info, .json = json, .queue_capacity = 1},
+                               [&output](std::string_view line) { output.assign(line); });
+            EXPECT_TRUE(
+                logger.logAccess({.request_id = "one", .method = "GET", .target = "/api/"}));
+        }
+        EXPECT_NE(output.find("outcome"), std::string::npos);
+        EXPECT_EQ(output.find("cache"), std::string::npos) << output;
+    }
+}
+
 TEST(MetricsRegistryTest, RendersLowCardinalityCountersHistogramsAndGauges) {
     MetricsRegistry metrics;
     metrics.connectionAccepted();
@@ -38,7 +52,6 @@ TEST(MetricsRegistryTest, RendersLowCardinalityCountersHistogramsAndGauges) {
     metrics.recordHttp("GET", 404, "unmatched", std::chrono::milliseconds(2));
     metrics.connectionRejected("resource_limit");
     metrics.recordUpstream("catalog", "success", std::chrono::milliseconds(4));
-    metrics.recordCache("hit");
     metrics.recordRateLimitRejection("api");
     metrics.setCircuitState("catalog", "open");
     metrics.setRuntimeActiveCoroutines(3);
@@ -58,7 +71,7 @@ TEST(MetricsRegistryTest, RendersLowCardinalityCountersHistogramsAndGauges) {
     EXPECT_NE(rendered.find(
                   "pulsegate_upstream_requests_total{upstream=\"catalog\",result=\"success\"} 1"),
               std::string::npos);
-    EXPECT_NE(rendered.find("pulsegate_cache_requests_total{result=\"hit\"} 1"), std::string::npos);
+    EXPECT_EQ(rendered.find("pulsegate_cache_"), std::string::npos);
     EXPECT_NE(rendered.find("pulsegate_rate_limit_rejections_total{route=\"api\"} 1"),
               std::string::npos);
     EXPECT_NE(rendered.find("pulsegate_circuit_state{upstream=\"catalog\",state=\"open\"} 1"),

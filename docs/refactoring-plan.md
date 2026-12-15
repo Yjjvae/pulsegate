@@ -89,7 +89,7 @@ YAML → 校验 → 运行时配置快照 ← [可选 gRPC 配置流]
 - [x] **PR 04** 将 CLI 和 YAML 两套入口合到同一个 Config → 校验 → 装配流程。先补齐 YAML 对仍需保留的全局限流及 per_client 选项的支持。旧 --proxy-upstream 示例迁为 endpoints 和 path_prefix=/proxy/，保持路径不变。保留 --config、--check-config、--help、--version。检查模式不监听、不连接外部服务。
 - [x] 先迁移 README、Docker、CI、压测工具和面试演示，再去掉重复参数。移除尚未接入运行路径的 pool_shards、output_high_water_bytes、output_low_water_bytes，更新两份示例 YAML、校验、staticChanges 和 tests/unit/config_test.cpp。遇到已删除的字段或参数要报具体路径和迁移提示，避免静默忽略。[迁移说明](config-migration.md)及[验证记录](development-status.md)。
 - [x] **PR 05** 将同步服务器、静态文件处理与线程池移到 examples/。在根目录和 app、src、tests 的 CMakeLists 中调整目标，PULSEGATE_BUILD_EXAMPLES 默认 OFF。开启时单独构建示例及对应测试，Docker 默认构建不依赖 examples 目录。
-- [ ] **PR 06** 自外向内移除缓存。先清理 RouteConfig::cache、配置文件和路由注册，再删除 Router::route_caches_、cacheMetrics、RequestContext 的 buffer_response_for_cache/cache_status、日志及指标字段，最后删 ResponseCache 实现与专属测试。更新 tests/unit/{router,config,observability}_test.cpp 和集成测试。保留 HEAD 原有处理直到 P3 完成。
+- [x] **PR 06** 自外向内移除缓存。先清理 RouteConfig::cache、配置文件和路由注册，再删除 Router::route_caches_、cacheMetrics、RequestContext 的 buffer_response_for_cache/cache_status、日志及指标字段，最后删 ResponseCache 实现与专属测试。更新 tests/unit/{router,config,observability}_test.cpp 和集成测试。保留 HEAD 原有处理直到 P3 完成。
 
 验收要求默认目标能启动两上游 Compose 演示，示例独立可编译，旧配置明确失败，原缓存路由迁移后每次都访问上游。将 CLI、静态路由、缓存、指标变化写入迁移说明，按破坏性变更发布。回退使用旧镜像和配套旧配置，三个 PR 可逆序撤回。
 

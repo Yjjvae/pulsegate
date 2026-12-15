@@ -89,7 +89,6 @@ target_sources(
     http/http_response_parser.cpp
     http/http_server.cpp
     http/rate_limiter.cpp
-    http/response_cache.cpp
     http/router.cpp
     http/reverse_proxy.cpp
     http/upstream_connection.cpp

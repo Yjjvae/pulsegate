@@ -244,7 +244,6 @@ class ProxyRunningServer {
     explicit ProxyRunningServer(
         std::vector<pulsegate::http::UpstreamEndpoint> upstreams,
         std::optional<pulsegate::http::RateLimitConfig> rate_limit = std::nullopt,
-        std::optional<pulsegate::http::ResponseCacheConfig> cache = std::nullopt,
         std::optional<pulsegate::http::ProxyLimits> proxy_limits = std::nullopt,
         WriteFault fault = WriteFault::None)
         : router_(std::make_shared<pulsegate::http::Router>()),
@@ -266,7 +265,7 @@ class ProxyRunningServer {
                           if (log->first.empty()) log->first = line;
                           log->ready.notify_one();
                       })) {
-        const auto add = [this, rate_limit, cache, fault](pulsegate::http::HttpMethod method) {
+        const auto add = [this, rate_limit, fault](pulsegate::http::HttpMethod method) {
             router_->add(
                 pulsegate::http::Route{
                     .method = method,
@@ -290,7 +289,7 @@ class ProxyRunningServer {
                         }
                         co_return co_await proxy(request_context, std::move(request));
                     }},
-                rate_limit, cache);
+                rate_limit);
         };
         add(pulsegate::http::HttpMethod::Get);
         add(pulsegate::http::HttpMethod::Head);
@@ -713,7 +712,8 @@ TEST(AsyncHttpServerTest, ServesDefaultAsyncRoutesAndSplitEchoBody) {
 TEST(AsyncHttpServerTest, ProxiesFragmentedChunkedResponseAndRewritesHeaders) {
     MockUpstream upstream(
         {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n",
-         "X-Upstream: yes\r\n\r\n5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n"});
+         "X-Cache: HIT\r\nCache-Control: no-store\r\nX-Upstream: "
+         "yes\r\n\r\n5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n"});
     const auto endpoint = upstream.endpoint();
     ProxyRunningServer gateway({pulsegate::http::UpstreamEndpoint{
         .host = endpoint.address().to_string(), .service = std::to_string(endpoint.port())}});
@@ -724,6 +724,8 @@ TEST(AsyncHttpServerTest, ProxiesFragmentedChunkedResponseAndRewritesHeaders) {
 
     EXPECT_NE(response.find("HTTP/1.1 200 OK\r\n"), std::string::npos);
     EXPECT_NE(response.find("Transfer-Encoding: chunked\r\n"), std::string::npos);
+    EXPECT_EQ(response.find("x-cache:"), std::string::npos);
+    EXPECT_NE(response.find("cache-control: no-store\r\n"), std::string::npos);
     EXPECT_NE(response.find("x-upstream: yes\r\n"), std::string::npos);
     EXPECT_EQ(response.find("transfer-encoding:"), std::string::npos);
     EXPECT_TRUE(response.ends_with("\r\n\r\n6\r\nhello!\r\n0\r\n\r\n"));
@@ -823,7 +825,7 @@ TEST(AsyncHttpServerTest, Complete503PreservesStatusAndSeparatesCircuitPolicy) {
         limits.count_5xx_as_health_failure = count;
         ProxyRunningServer gateway(
             {{.host = "127.0.0.1", .service = std::to_string(upstream.endpoint().port())}},
-            std::nullopt, std::nullopt, limits);
+            std::nullopt, limits);
         gateway.startSecondWorker();
         const auto response = exchange(gateway, {kPoolRequest});
         EXPECT_TRUE(response.starts_with("HTTP/1.1 503 "));
@@ -852,7 +854,7 @@ TEST(AsyncHttpServerTest, StreamingFailuresKeepCommittedStatusAndCloseWithoutSec
         pulsegate::http::ProxyLimits limits;
         limits.response_timeout = std::chrono::milliseconds(150);
         limits.health_thresholds.unhealthy_threshold = 1;
-        ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, std::nullopt, limits);
+        ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, limits);
         gateway.startSecondWorker();
         const bool before = mode == ClosingUpstream::Mode::BeforeTimeout;
         if (before) {
@@ -890,7 +892,7 @@ TEST(AsyncHttpServerTest, CancelledFinalChunkDoesNotRewardOrPenalizeUpstream) {
     pulsegate::http::ProxyLimits limits;
     limits.circuit_breaker.failure_threshold = 1;
     limits.health_thresholds.unhealthy_threshold = 1;
-    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, std::nullopt, limits,
+    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, limits,
                                WriteFault::CancelFinalChunk);
     gateway.startSecondWorker();
     asio::io_context io;
@@ -934,7 +936,7 @@ TEST(AsyncHttpServerTest, ClientResetDuringBodyLeavesHealthNeutral) {
 
 TEST(AsyncHttpServerTest, ExceptionAfterHeaderNeverWritesSecondResponse) {
     ClosingUpstream upstream;
-    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, std::nullopt, std::nullopt,
+    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, std::nullopt,
                                WriteFault::ThrowOnBody);
     asio::io_context io;
     tcp::socket client(io);
@@ -969,7 +971,7 @@ TEST(AsyncHttpServerTest, TruncatedResponseFreesSlotForQueuedRequest) {
     limits.pool_limits.max_connections = limits.pool_limits.max_idle_connections = 1;
     limits.pool_limits.max_waiters = 1;
     limits.pool_limits.acquire_timeout = std::chrono::seconds(3);
-    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, std::nullopt, limits);
+    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, limits);
     gateway.startSecondWorker();
     asio::io_context context;
     tcp::socket first(context);
@@ -1040,31 +1042,34 @@ TEST(AsyncHttpServerTest, RateLimitRejectsBeforeASecondProxyRequestReachesUpstre
     EXPECT_EQ(upstream.request().find("GET /proxy/second"), std::string::npos);
 }
 
-TEST(AsyncHttpServerTest, CacheHitAvoidsASecondProxyRequestToTheUpstream) {
-    MockUpstream upstream({"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"});
+TEST(AsyncHttpServerTest, IdenticalGetsReachUpstreamWithoutCacheHeaders) {
+    ClosingUpstream upstream;
+    ProxyRunningServer gateway({upstream.endpoint()});
+    for (int i = 0; i < 2; ++i) {
+        const auto response = exchange(gateway, {kPoolRequest});
+        EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        EXPECT_TRUE(response.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+        EXPECT_EQ(response.find("x-cache:"), std::string::npos);
+    }
+    EXPECT_EQ(upstream.connections.load(), 2U);
+    EXPECT_EQ(gateway.metrics().find("pulsegate_cache_"), std::string::npos);
+    EXPECT_EQ(gateway.metrics().find("pulsegate_response_cache_"), std::string::npos);
+}
+
+TEST(AsyncHttpServerTest, HeadReachesUpstreamWithoutForwardingCacheHeaderOrBody) {
+    MockUpstream upstream(
+        {"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nX-Cache: HIT\r\n"
+         "Connection: close\r\n\r\n"});
     const auto endpoint = upstream.endpoint();
     ProxyRunningServer gateway(
-        {{.host = endpoint.address().to_string(), .service = std::to_string(endpoint.port())}},
-        std::nullopt,
-        pulsegate::http::ResponseCacheConfig{.ttl = std::chrono::seconds(1),
-                                             .max_entry_bytes = 128,
-                                             .max_bytes = 1024,
-                                             .shard_count = 2,
-                                             .vary_headers = {}});
-
-    const auto first = exchange(
-        gateway, {"GET /proxy/cached HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n"});
-    const auto second = exchange(
-        gateway, {"GET /proxy/cached HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n"});
-
-    EXPECT_TRUE(first.ends_with("\r\n\r\nOK"));
-    EXPECT_TRUE(second.ends_with("\r\n\r\nOK"));
-    EXPECT_NE(first.find("x-cache: MISS\r\n"), std::string::npos);
-    EXPECT_NE(second.find("x-cache: HIT\r\n"), std::string::npos);
-    EXPECT_TRUE(waitUntil([&upstream] { return upstream.received(); }));
-    EXPECT_EQ(upstream.connectionCount(), 1U);
-    EXPECT_EQ(upstream.request().find("GET /proxy/cached"),
-              upstream.request().rfind("GET /proxy/cached"));
+        {{.host = endpoint.address().to_string(), .service = std::to_string(endpoint.port())}});
+    const auto response =
+        exchange(gateway, {"HEAD /proxy/item HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n"});
+    EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
+    EXPECT_TRUE(response.ends_with("\r\n\r\n"));
+    EXPECT_EQ(response.find("x-cache:"), std::string::npos);
+    ASSERT_TRUE(waitUntil([&upstream] { return upstream.received(); }));
+    EXPECT_TRUE(upstream.request().starts_with("HEAD /proxy/item "));
 }
 
 TEST(AsyncHttpServerTest, CircuitOpenRejectsBeforeAFourthFailureReachesUpstream) {
@@ -1080,7 +1085,7 @@ TEST(AsyncHttpServerTest, CircuitOpenRejectsBeforeAFourthFailureReachesUpstream)
     limits.pool_limits.max_idle_connections = 1;
     ProxyRunningServer gateway(
         {{.host = endpoint.address().to_string(), .service = std::to_string(endpoint.port())}},
-        std::nullopt, std::nullopt, limits);
+        std::nullopt, limits);
 
     for (const auto path : {"/proxy/one", "/proxy/two", "/proxy/three"}) {
         const auto response = exchange(gateway, {std::string("GET ") + path +
@@ -1111,7 +1116,7 @@ TEST(AsyncHttpServerTest, ConfiguredFiveHundredsDoNotTripCircuitWhenExcludedFrom
     limits.pool_limits.max_idle_connections = 1;
     ProxyRunningServer gateway(
         {{.host = endpoint.address().to_string(), .service = std::to_string(endpoint.port())}},
-        std::nullopt, std::nullopt, limits);
+        std::nullopt, limits);
 
     for (const auto path : {"/proxy/one", "/proxy/two", "/proxy/three", "/proxy/four"}) {
         const auto response = exchange(gateway, {std::string("GET ") + path +
@@ -1132,7 +1137,7 @@ TEST(AsyncHttpServerTest, InFlightLimitRejectsBeforeSecondRequestReachesUpstream
     limits.pool_limits.max_idle_connections = 1;
     ProxyRunningServer gateway(
         {{.host = endpoint.address().to_string(), .service = std::to_string(endpoint.port())}},
-        std::nullopt, std::nullopt, limits);
+        std::nullopt, limits);
 
     std::string first_response;
     std::jthread first([&] {

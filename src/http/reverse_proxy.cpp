@@ -63,7 +63,7 @@ HttpResponse sanitizeUpstreamResponse(HttpResponse response) {
     sanitized.body = std::move(response.body);
     sanitized.close_connection = response.close_connection;
     for (const auto& header : response.headers.entries()) {
-        if (!hopByHop(header, response.headers)) {
+        if (header.name != "x-cache" && !hopByHop(header, response.headers)) {
             sanitized.headers.add(header.name, header.value);
         }
     }
@@ -671,7 +671,7 @@ net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
     if (context.set_current_proxy) {
         context.set_current_proxy(session);
     }
-    auto result = (request.method == HttpMethod::Head || context.buffer_response_for_cache)
+    auto result = request.method == HttpMethod::Head
                       ? co_await session->execute(context, std::move(request))
                       : co_await session->forward(context, std::move(request));
     if (context.set_current_proxy) {

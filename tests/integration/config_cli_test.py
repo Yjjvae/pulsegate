@@ -94,13 +94,16 @@ routes:
             ("--proxy-upstream", "endpoints"),
             ("--rate-limit", "global_rate_limit"),
             ("--proxy-rate-per-client", "per_client"),
-            ("--proxy-cache-shards", "cache.shards"),
+            ("--proxy-cache-shards", "response cache removed"),
+            ("--proxy-cache-ttl-ms=1000", "response cache removed"),
+            ("--proxy-cache-max-bytes", "response cache removed"),
+            ("--proxy-cache-entry-max-bytes", "response cache removed"),
             ("--document-root", "static files"),
         ]:
             with self.subTest(flag=flag):
                 result = self.invoke(flag)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(flag, result.stderr)
+                self.assertIn(flag.split("=")[0], result.stderr)
                 self.assertIn(field, result.stderr)
 
     def test_global_limit_runs_before_matching(self):
@@ -109,16 +112,52 @@ routes:
         self.assertEqual(self.get("/healthz")[0], 429)
         self.assertEqual(self.get("/healthz", "127.0.0.2")[0], 200)
 
-    def test_route_limit_and_path(self):
-        upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), EchoPath)
+    def start_upstream(self, handler=EchoPath):
+        upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.addCleanup(upstream.server_close)
+        upstream.calls = 0
         thread = threading.Thread(target=upstream.serve_forever, args=(0.02,))
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(upstream.shutdown)
+        return upstream.server_port
+
+    def test_removed_cache_and_migrated_route(self):
+        class CountingHandler(EchoPath):
+            def do_GET(self):
+                if self.path == "/api/item":
+                    self.server.calls += 1
+                    self.path = str(self.server.calls)
+                super().do_GET()
+
+        port = self.start_upstream(CountingHandler)
+        settings = f"""upstreams:
+  - name: demo
+    endpoints: ["127.0.0.1:{port}"]
+routes:
+  - path_prefix: /api/
+    upstream: demo
+"""
+        self.config.write_text(settings + "    cache: {enabled: true}\n")
+        for mode in ("--check-config", "--config"):
+            result = self.invoke(mode, self.config)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("routes[0].cache", result.stderr)
+            self.assertIn("remove", result.stderr)
+        self.serve(settings)
+        self.assertEqual(self.get("/api/item"), (200, b"1"))
+        self.assertEqual(self.get("/api/item"), (200, b"2"))
+        status, metrics = self.get("/metrics")
+        self.assertEqual(status, 200)
+        self.assertIn(b"pulsegate_http_requests_total", metrics)
+        self.assertNotIn(b"pulsegate_cache_", metrics)
+        self.assertNotIn(b"pulsegate_response_cache_", metrics)
+
+    def test_route_limit_and_path(self):
+        port = self.start_upstream()
         self.serve(f"""upstreams:
   - name: demo
-    endpoints: ["127.0.0.1:{upstream.server_port}"]
+    endpoints: ["127.0.0.1:{port}"]
 routes:
   - path_prefix: /proxy/
     upstream: demo

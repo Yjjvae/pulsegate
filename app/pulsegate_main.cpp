@@ -47,10 +47,6 @@ Options parseOptions(int argc, char* argv[]) {
         {"--proxy-rate-limit", "routes[].rate_limit.requests_per_second"},
         {"--proxy-rate-burst", "routes[].rate_limit.burst"},
         {"--proxy-rate-per-client", "routes[].rate_limit.per_client"},
-        {"--proxy-cache-ttl-ms", "routes[].cache.ttl_ms"},
-        {"--proxy-cache-max-bytes", "routes[].cache.max_bytes"},
-        {"--proxy-cache-entry-max-bytes", "routes[].cache.max_object_bytes"},
-        {"--proxy-cache-shards", "routes[].cache.shards"},
     };
     Options options;
     for (int i = 1; i < argc; ++i) {
@@ -64,6 +60,9 @@ Options parseOptions(int argc, char* argv[]) {
             if (name == "--document-root")
                 throw std::invalid_argument(
                     "--document-root removed: serve static files separately");
+            if (name.starts_with("--proxy-cache-"))
+                throw std::invalid_argument(std::string(name) +
+                                            ": response cache removed, omit this option");
             for (const auto& [flag, field] : migrations) {
                 if (name == flag)
                     throw std::invalid_argument(std::string(flag) +
@@ -139,7 +138,7 @@ int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path
                         -> pulsegate::net::Awaitable<pulsegate::http::HttpResponse> {
                         co_return co_await proxy(context, std::move(request));
                     }},
-                route.rate_limit, route.cache);
+                route.rate_limit);
         };
         add(pulsegate::http::HttpMethod::Get);
         add(pulsegate::http::HttpMethod::Head);

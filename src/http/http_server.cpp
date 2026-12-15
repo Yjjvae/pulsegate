@@ -310,7 +310,6 @@ net::Awaitable<void> HttpSession::run() {
                                                  .bytes_in = bytes_in,
                                                  .bytes_out = response_bytes_,
                                                  .upstream = std::move(context.upstream),
-                                                 .cache_status = context.cache_status,
                                                  .outcome = std::move(context.proxy_outcome)})) {
             observability_->metrics().recordLogDrop();
         }
@@ -647,7 +646,6 @@ std::shared_ptr<Router> HttpServer::makeDefaultRouter(
                 response.body.append(observability->renderPrometheus());
             }
             response.body.append(locked_router->rateLimitMetrics());
-            response.body.append(locked_router->cacheMetrics());
         }
         response.headers.add("Content-Type", "text/plain; version=0.0.4");
         co_return response;
