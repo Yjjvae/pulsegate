@@ -18,7 +18,7 @@ tools/benchmark.sh --workers 1,2,4,8 --trials 3 \
 Set `WRK_BIN=/path/to/wrk` when `wrk` is not on `PATH`. Do not compare results
 from different machines, kernels, compiler versions, or server configurations.
 
-## Proxy baseline (P0)
+## Proxy baselines (P0–P2)
 
 Run from the repository root on Linux. The proxy harness needs Bash, Go 1.20+
 (standard library only), CMake, a C++ toolchain, Git and util-linux. Go is only
@@ -26,9 +26,9 @@ used by the benchmark. Python 3 runs the separate low-volume mock diagnostics.
 Use a fresh build directory after a checkout moves.
 
 ```bash
-cmake -S . -B build/p0-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DPULSEGATE_BUILD_TESTS=OFF
-cmake --build build/p0-release --target pulsegate --parallel 5
+cmake --preset release
+cmake --build --preset release --target pulsegate --parallel 4
+export PULSEGATE_BIN="$PWD/build/release/app/pulsegate"
 go test tools/proxy_load.go tools/proxy_load_test.go
 python3 tools/reproduce_proxy.py
 TRIALS=1 WARMUP=100ms DURATION=400ms tools/benchmark_proxy.sh
@@ -39,8 +39,8 @@ The last command runs 27 trials (allow about ten minutes). Use a **new**
 output directory for each run. The default is under benchmarks/results/.
 An explicit relative output directory is resolved from the project root.
 Use tools/benchmark_proxy.sh --help for overrides. PULSEGATE_BIN overrides the
-gateway executable for both scripts. Python diagnostics report observed
-outcomes rather than asserting that current P0 faults must persist.
+gateway executable for both scripts. Keep the original build/p0-release intact.
+Python diagnostics report observed outcomes. Inspect them for expected behavior.
 
 Each trial uses a fresh process with an in-process HTTP/1.1 fixture and
 closed-loop clients on loopback. Proxy trials launch a separate gateway.
@@ -68,7 +68,9 @@ Use new_connections together with upstream_requests. Both exclude probes.
 CPU is based on the process CPU tick delta across measurement, with 100%
 per logical core. Peak RSS is Linux VmHWM including warmup. For direct runs
 these resource figures include both driver and fixture. For proxy runs they
-cover only PulseGate. See [P0 results](../docs/benchmarks/p0-proxy-baseline.md).
+cover only PulseGate. See [P0](../docs/benchmarks/p0-proxy-baseline.md),
+[P1](../docs/benchmarks/p1-proxy-baseline.md) and
+[P2](../docs/benchmarks/p2-proxy-baseline.md) results.
 
 ## Configuration preflight
 

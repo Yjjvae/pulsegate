@@ -222,26 +222,10 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
                 readScalar(route, "upstream", prefix + ".upstream", parsed.upstream, errors);
                 parsed.rate_limit =
                     readRateLimit(route["rate_limit"], prefix + ".rate_limit", errors);
-                if (const auto cache = route["cache"]) {
-                    if (!cache.IsMap()) {
-                        errors.push_back({prefix + ".cache", "must be a mapping"});
-                    } else {
-                        bool enabled = false;
-                        readScalar(cache, "enabled", prefix + ".cache.enabled", enabled, errors);
-                        if (enabled) {
-                            ResponseCacheConfig value;
-                            readMilliseconds(cache, "ttl_ms", prefix + ".cache.ttl_ms", value.ttl,
-                                             errors);
-                            readScalar(cache, "max_object_bytes",
-                                       prefix + ".cache.max_object_bytes", value.max_entry_bytes,
-                                       errors);
-                            readScalar(cache, "max_bytes", prefix + ".cache.max_bytes",
-                                       value.max_bytes, errors);
-                            readScalar(cache, "shards", prefix + ".cache.shards", value.shard_count,
-                                       errors);
-                            parsed.cache = std::move(value);
-                        }
-                    }
+                if (route["cache"].IsDefined()) {
+                    errors.push_back(
+                        {prefix + ".cache",
+                         "remove this field (response caching is no longer supported)"});
                 }
                 config.routes.push_back(std::move(parsed));
             }
@@ -347,17 +331,6 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
             errors.push_back({prefix + ".upstream", "unknown upstream \"" + route.upstream + "\""});
         }
         validateRateLimit(route.rate_limit, prefix + ".rate_limit", errors);
-        if (route.cache) {
-            if (route.cache->ttl <= std::chrono::milliseconds::zero() ||
-                route.cache->max_entry_bytes == 0 || route.cache->max_bytes == 0 ||
-                route.cache->shard_count == 0) {
-                errors.push_back({prefix + ".cache", "ttl, sizes, and shards must be positive"});
-            } else if (route.cache->max_entry_bytes >
-                       route.cache->max_bytes / route.cache->shard_count) {
-                errors.push_back(
-                    {prefix + ".cache.max_object_bytes", "must fit within one cache shard"});
-            }
-        }
     }
     return errors;
 }
@@ -448,14 +421,6 @@ std::vector<std::string> ConfigManager::staticChanges(const Config& before, cons
     };
     if (!equal_rate(before.global_rate_limit, after.global_rate_limit))
         changes.push_back("global_rate_limit");
-    const auto equal_cache = [](const std::optional<ResponseCacheConfig>& left,
-                                const std::optional<ResponseCacheConfig>& right) {
-        if (left.has_value() != right.has_value()) return false;
-        if (!left) return true;
-        return left->ttl == right->ttl && left->max_entry_bytes == right->max_entry_bytes &&
-               left->max_bytes == right->max_bytes && left->shard_count == right->shard_count &&
-               left->vary_headers == right->vary_headers;
-    };
     if (before.routes.size() != after.routes.size()) {
         changes.push_back("routes");
     } else {
@@ -463,8 +428,7 @@ std::vector<std::string> ConfigManager::staticChanges(const Config& before, cons
             const auto& left = before.routes[index];
             const auto& right = after.routes[index];
             if (left.path_prefix != right.path_prefix || left.upstream != right.upstream ||
-                !equal_rate(left.rate_limit, right.rate_limit) ||
-                !equal_cache(left.cache, right.cache)) {
+                !equal_rate(left.rate_limit, right.rate_limit)) {
                 changes.push_back("routes[" + std::to_string(index) + "]");
             }
         }

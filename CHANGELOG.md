@@ -3,6 +3,16 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构，并使用
 [Semantic Versioning](https://semver.org/lang/zh-CN/) 管理版本。只有通过发布清单的 tag 才是正式发布。
 
+## [Unreleased]
+
+### Changed
+
+- P2 统一 YAML 配置入口，同步服务器和静态组件改为可选示例。升级前请按[迁移说明](docs/config-migration.md)检查旧参数与配置。
+
+### Removed
+
+- 移除网关响应缓存、`routes[].cache`、`X-Cache`、缓存日志字段及两组缓存指标。旧缓存配置将导致校验失败。
+
 ## [1.0.0] - 2026-08-19
 
 这是首个稳定 `v1.0.0` 发布。发布前验收、性能基线和回滚策略见

@@ -34,7 +34,6 @@ struct RequestLog {
     std::size_t bytes_in{0};
     std::size_t bytes_out{0};
     std::string upstream{};
-    std::string cache_status{};
     std::string outcome{};
 };
 
@@ -89,7 +88,6 @@ class MetricsRegistry {
     void connectionRejected(std::string_view reason);
     void recordUpstream(std::string_view upstream, std::string_view result,
                         std::chrono::microseconds connect_duration = {});
-    void recordCache(std::string_view result);
     void recordRateLimitRejection(std::string_view route);
     void setCircuitState(std::string_view upstream, std::string_view state);
     void setRuntimeActiveCoroutines(std::size_t value) noexcept;
@@ -110,7 +108,6 @@ class MetricsRegistry {
     std::map<std::string, std::uint64_t> rejected_connections_;
     std::map<std::string, std::uint64_t> upstream_requests_;
     std::map<std::string, Histogram> upstream_connect_duration_;
-    std::map<std::string, std::uint64_t> cache_requests_;
     std::map<std::string, std::uint64_t> rate_limit_rejections_;
     std::map<std::string, std::string> circuit_states_;
     std::atomic_uint64_t active_connections_{0};

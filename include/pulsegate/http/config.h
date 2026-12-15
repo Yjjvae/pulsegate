@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "pulsegate/http/rate_limiter.h"
-#include "pulsegate/http/response_cache.h"
 #include "pulsegate/http/reverse_proxy.h"
 #include "pulsegate/http/upstream_endpoint.h"
 #include "pulsegate/net/asio_types.h"
@@ -52,7 +51,6 @@ struct RouteConfig {
     std::string path_prefix;
     std::string upstream;
     std::optional<RateLimitConfig> rate_limit;
-    std::optional<ResponseCacheConfig> cache;
 };
 
 struct LoggingConfig {

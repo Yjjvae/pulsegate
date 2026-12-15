@@ -2,7 +2,7 @@
 
 PulseGate 是一个用 C++20 和 Boost.Asio 逐步实现的 HTTP 网关学习项目。
 
-当前开发进度是教程第 25 章“依赖管理”。当前稳定版本为 `1.0.0`；正式 `v1.0.0`
+开发分支的配置和构建变化见 [P2 迁移说明](docs/config-migration.md)。当前稳定版本为 `1.0.0`；正式 `v1.0.0`
 的验收范围和发布/回滚步骤见
 [v1.0 发布准备](docs/release-v1.0.md)。主程序使用一个 `io_context` 和可配置数量的工作线程；每条
 Session 仍有自己的 strand，因此并发不会让单条连接的状态并行修改。
@@ -32,7 +32,6 @@ Session 仍有自己的 strand，因此并发不会让单条连接的状态并�
 - `async_resolve` / `async_connect` 协程代理、Round Robin 上游选择和结构化 502/503/504 映射；
 - 上游响应 Parser（Content-Length、chunked、1xx、EOF 边界与上限），以及受控 chunked 下游流式写入；
 - Token Bucket 全局/路由限流：支持按客户端 IP 分桶、分片 TTL 清理、最大 key 数、429/Retry-After 与聚合拒绝指标；
-- 路由显式启用的分片 LRU + TTL 响应缓存：按总字节数有界淘汰，保护 Authorization/Cookie/Set-Cookie 等敏感响应；
 - 每端点 Closed/Open/Half-Open 熔断器：连续上游失败后快速拒绝，冷却后限制探测请求；
 - 代理全局 in-flight 上限、连接池 waiter 上限与显式 503/Retry-After 过载反馈；
 - 集中管理依赖：系统 Boost 1.83+、固定 commit 的 yaml-cpp、hash 校验的 GoogleTest，以及许可证/升级流程；
@@ -125,15 +124,9 @@ curl --noproxy '*' --include http://127.0.0.1:8080/proxy/demo
 额外输出 `pulsegate_rate_limit_requests_total`，仅以 `scope`（global/route）和
 `outcome`（allowed/rejected/key_capacity）聚合，绝不把 IP 用作标签。
 
-示例中 `/api/` 通过 `routes[].cache` 启用缓存，`/proxy/` 保持流式转发。
-缓存只接受 GET 的 200 响应，HEAD 仅读取已有的 GET 缓存。带 Authorization、Cookie 的请求，
-以及带 Set-Cookie、Cache-Control: private/no-store 或 Vary: * 的响应不会缓存。
-
-缓存 key 包含固定 `http` scheme、规范化 Host、路径、Query 和可配置的 Vary 请求头；当前 YAML
-未开放自定义 Vary，因此默认不按额外 Header 分片。命中响应附带 `X-Cache: HIT`，成功填充为
-`MISS`，不满足策略或容量时为 `BYPASS`。启用缓存的代理 miss 会完整缓冲上游响应，确保只有可接受
-的完整 200 响应入缓存；未启用缓存时仍使用原有流式代理路径。`/metrics` 同时输出
-`pulsegate_response_cache_operations_total` 的 hit/miss/store/eviction/expired 聚合计数。
+示例中的 `/api/` 和 `/proxy/` 都直接转发获准的代理请求。网关不再保存响应供后续请求使用。
+旧配置请删除整个 `routes[].cache` 块。网关过滤响应中的 `X-Cache`，保留 `Cache-Control` 等标准字段。
+详见[配置与监控迁移](docs/config-migration.md#pr-06-移除响应缓存)。
 
 代理还在上游连接池之前执行全局 in-flight 准入；达到默认 1024 个活动代理事务时，立即返回
 `503 Service Unavailable` 与 `Retry-After: 1`，不会继续积压协程或创建连接。每个上游端点另有独立
@@ -177,13 +170,13 @@ echo "$?" # 预期 0
 ## 日志与可观测性
 
 每个已完成请求都会产生 access log。日志只保留请求 ID、方法、**不含 Query 的路径**、状态码、耗时、
-输入/输出字节数、上游和缓存结果；不会记录 Authorization、Cookie 或请求 Body。请求耗时使用
+输入/输出字节数、选定的上游和传输结果 `outcome`；不会记录 Authorization、Cookie 或请求 Body。请求耗时使用
 `steady_clock`。`AsyncLogger` 在专用线程写出 JSON（或 YAML 配置的 `text` 格式），队列默认最多 4096 条；
 队满时直接丢弃新日志，不阻塞 `io_context`，并增加 `pulsegate_logs_dropped_total`。SIGHUP 成功发布新的
 logging 快照后，日志级别和格式会随即更新。
 
 `/metrics` 采用 Prometheus text 格式，包含 HTTP 请求计数与耗时直方图、连接接受/拒绝与活动数、上游
-请求/连接耗时、缓存、限流、熔断状态、活跃协程、连接池 waiter、输出 Buffer 与日志丢弃计数。指标标签
+请求/连接耗时、限流、熔断状态、活跃协程、连接池 waiter、输出 Buffer 与日志丢弃计数。指标标签
 只使用 HTTP 方法、状态类别、路由名和配置的上游名；不会使用 request ID、客户端 IP、用户 ID 或完整
 URL，避免不可控的时序数据基数。
 

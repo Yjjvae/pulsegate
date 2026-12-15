@@ -2,9 +2,9 @@
 
 [面试故障复盘](interview-fixes.md)保留了 P1 与 P2 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**2026-12-14 · P0、P1 和 P2 前两项已分阶段提交。下一步是 PR 06，移除响应缓存。** PR 01 至 06 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+**2026-12-15 · P0、P1 和 P2 已在本机完成。下一步是 P3 的 PR 07，改造上游响应解析器。** PR 01 至 06 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
 
-保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。最终代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
+保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
 ## 在新项目接手
 
@@ -95,11 +95,18 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 - Release 关闭测试、开启示例，单独构建同步程序和静态文件库成功，未引入 GoogleTest。手动启动 Debug 同步程序，随机端口 GET /health 返回 200 及 `hello world\n`。CI 的 GCC 关闭示例，Clang、两套 Sanitizer 和 clang-tidy 开启示例，尚未运行远程 CI。
 - 另用只含 Dockerfile 编译阶段所复制的工程文件的临时目录，指定本地同版本 yaml-cpp 源码，默认 Release 构建成功。显式指定该 PULSEGATE_BIN 跑六组诊断，客户端状态与正文、上游连接数、访问日志状态与 outcome 均同 PR 04。
 - Docker 构建上下文排除 examples。首次直接拉取 yaml-cpp 卡住，构建时传入 HTTPS_PROXY 后成功。本地 Compose 独立项目通过配置检查，前四次请求按 A、B、A、B 分配，停 A 等 8 秒后连续 8 次均为 B 的完整 200。临时容器和网络已清理。
-- PR 06 仍需清理缓存，当前缓存 YAML 和指标继续生效。
+
+## P2 · PR 06 移除响应缓存（2026-12-15 本地验证）
+
+- 在 `28fe95e` 上先补测试，7 项定向 CTest 在旧实现失败。旧路由会复用第一次 GET 的结果，日志和指标仍带缓存字段，旧 CLI 还建议迁往缓存 YAML。现在启动和检查都拒绝旧字段，上一版示例准确报出 `routes[1].cache`。迁移后同一 URL 连续收到上游生成的 1、2。见[迁移说明](config-migration.md#pr-06-移除响应缓存)及[面试复盘](interview-fixes.md)。
+- 删除 ResponseCache、路由缓存分支、请求上下文缓存状态和两组指标。普通代理请求走 forward，HEAD 仍走 execute。两条路径都过滤上游 X-Cache，标准 Cache-Control 仍保留。P3 还需处理解析器累积正文的内存问题。
+- 默认 Debug、ASan/UBSan、TSan 各 129/129，示例开启的 Debug 140/140。相比 PR 05 移除 6 项缓存专属测试，增加 3 项配置、日志和 HEAD 测试，并改写路由和代理用例。8 项定向测试重复 10 次通过 80/80。
+- Release 显式指定当前 PULSEGATE_BIN，六组诊断保留 P1 的复用与失败归因，P0、P1 的 48 份试验 YAML 均通过检查。独立 Compose 项目连续请求 /api/item，前四次 A、B、A、B，停 A 等 8 秒后八次均为 B 的完整 200。验证无 X-Cache、缓存日志字段及缓存指标后清理临时容器和网络。未执行远端部署或远程 CI。
+- [P2 基线](benchmarks/p2-proxy-baseline.md)包含 3 轮直连与 24 轮代理。代理合计 388,783 个完整 200，无 HTTP、正文或传输错误。4 KiB 复用 2,145.17 RPS，1 MiB 复用 108.38 RPS、峰值 RSS 中位数 248.38 MiB。P3 需结合当天对照与应用层在途数据分析。
 
 ## 合并验证与远端配合
 
-- [P1 压测报告](benchmarks/p1-proxy-baseline.md)记录 27 轮复测。24 轮代理合计 399,721 次完整 200，未观察到正文或传输异常。P2 另留同口径数据。
+- [P1 压测报告](benchmarks/p1-proxy-baseline.md)记录 27 轮复测。24 轮代理合计 399,721 次完整 200，未观察到正文或传输异常。[P2 压测报告](benchmarks/p2-proxy-baseline.md)使用同一组工具和参数。
 - P0 的 [27 轮报告](benchmarks/p0-proxy-baseline.md) 及本地 `benchmarks/results/p0-baseline/` 保留。P0 二进制 `build/p0-release/app/pulsegate` 的 SHA-256 为 `89e9140b2efbeb45bf27a7f4c3c21dc2081762a12c93b81b8d7006998ca6b472`。两个脚本默认使用该路径。后续各阶段重建 Release，按[压测说明](../benchmarks/README.md)运行以下命令，默认新建时间戳目录。
 
   ```bash

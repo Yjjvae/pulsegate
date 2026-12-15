@@ -64,16 +64,30 @@ routes:
       requests_per_second: 100
       burst: 20
       per_client: true
-    cache:
-      enabled: true
-      ttl_ms: 1000
-      max_object_bytes: 128
-      max_bytes: 1024
-      shards: 2
 logging:
   level: info
   format: json
 )yaml";
+
+TEST(ConfigLoaderTest, RejectsRemovedRouteCacheEvenWhenDisabled) {
+    ConfigFile file{R"yaml(
+upstreams:
+  - {name: catalog, endpoints: ["localhost:9001"]}
+routes:
+  - {path_prefix: /api/, upstream: catalog, cache: {enabled: true}}
+  - {path_prefix: /other/, upstream: catalog, cache: {enabled: false}}
+  - {path_prefix: /empty/, upstream: catalog, cache: null}
+)yaml"};
+    try {
+        (void)ConfigLoader{}.loadFromFile(file.path());
+        FAIL() << "obsolete cache settings were accepted";
+    } catch (const ConfigValidationError& error) {
+        const std::string message = error.what();
+        for (const auto path : {"routes[0].cache", "routes[1].cache", "routes[2].cache"})
+            EXPECT_NE(message.find(path), std::string::npos) << message;
+        EXPECT_NE(message.find("remove"), std::string::npos);
+    }
+}
 
 TEST(ConfigLoaderTest, RejectsRemovedFieldsWithMigrationPaths) {
     ConfigFile file{R"yaml(
@@ -140,8 +154,6 @@ TEST(ConfigLoaderTest, LoadsTypedYamlAndAppliesDefaults) {
     ASSERT_TRUE(config.routes.front().rate_limit);
     EXPECT_TRUE(config.routes.front().rate_limit->per_client);
     EXPECT_EQ(config.routes.front().rate_limit->burst, 20.0);
-    ASSERT_TRUE(config.routes.front().cache);
-    EXPECT_EQ(config.routes.front().cache->ttl, std::chrono::seconds(1));
     EXPECT_EQ(config.logging.format, "json");
 }
 
@@ -151,8 +163,7 @@ TEST(ConfigLoaderTest, ReturnsAllMeaningfulValidationErrors) {
     config.server.io_threads = 0;
     config.global_rate_limit = RateLimitConfig{};
     config.upstreams.push_back({.name = "orders", .endpoints = {{.host = "", .service = ""}}});
-    config.routes.push_back(
-        {.path_prefix = "relative", .upstream = "missing", .rate_limit = {}, .cache = {}});
+    config.routes.push_back({.path_prefix = "relative", .upstream = "missing", .rate_limit = {}});
 
     const auto errors = ConfigLoader{}.validate(config);
     std::vector<std::string> paths;

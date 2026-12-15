@@ -198,7 +198,7 @@ ctest --test-dir build/debug \
   专用 `asio::thread_pool`，完成结果再切回请求的关联 executor。
 
 `strand` 只保证关联 handler **不并发执行**，不保证固定在某个 OS 线程执行；它不能替代
-Registry、Metrics 或 Cache 等跨 Session 共享数据的同步策略。
+Registry 或 Metrics 等跨 Session 共享数据的同步策略。
 
 ## 阶段 5：异步路由与静态资源验收
 
