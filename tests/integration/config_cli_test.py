@@ -1,5 +1,6 @@
 """Exercise the installed-style entry point using only loopback and the standard library."""
 
+from contextlib import closing
 import http.client
 import http.server
 from pathlib import Path
@@ -168,11 +169,47 @@ routes:
         self.assertEqual(self.get("/proxy/item", "127.0.0.2")[0], 200)
         self.assertEqual(self.get("/healthz")[0], 200)
 
-    def serve(self, extra, stderr=None):
+    def test_sigterm_cancels_stream_after_grace_period(self):
+        closed = threading.Event()
+
+        class HangingBody(EchoPath):
+            def do_GET(self):
+                if self.path != "/proxy/hold":
+                    return super().do_GET()
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"x")
+                self.connection.settimeout(3)
+                if not self.connection.recv(1):
+                    closed.set()
+
+        port = self.start_upstream(HangingBody)
+        proc = self.serve(f"""upstreams:
+  - name: demo
+    endpoints: ["127.0.0.1:{port}"]
+    max_connections_per_endpoint: 1
+routes:
+  - {{path_prefix: /proxy/, upstream: demo}}
+""", grace_ms=100)
+        with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)) as client:
+            client.request("GET", "/proxy/hold")
+            response = client.getresponse()
+            self.assertEqual(response.read(1), b"x")
+            proc.send_signal(signal.SIGTERM)
+            self.assertTrue(closed.wait(2))
+            with self.assertRaises(http.client.IncompleteRead):
+                response.read()
+            self.assertEqual(proc.wait(timeout=3), 0)
+
+    def serve(self, extra, stderr=None, grace_ms=15000):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
-        self.config.write_text(f"server: {{listen_port: {self.port}, io_threads: 2}}\n" + extra)
+        self.config.write_text(
+            f"server: {{listen_port: {self.port}, io_threads: 2, "
+            f"graceful_shutdown_ms: {grace_ms}}}\n" + extra
+        )
         proc = subprocess.Popen([BIN, "--config", self.config], stderr=stderr)
         if proc.stderr:
             self.addCleanup(proc.stderr.close)

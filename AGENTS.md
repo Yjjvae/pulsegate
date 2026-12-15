@@ -7,6 +7,7 @@ PulseGate 是 C++20 / Boost.Asio HTTP 反向代理网关。开发目标是让连
 - 先用 `git rev-parse --show-toplevel` 和 `git status -sb` 核对当前检出。命令从含 `CMakeLists.txt`、`app/`、`src/` 的仓库根执行。旧目录 `http_server` 不再是开发入口，源码里的同名文件仍有效。
 - 先读 [开发交接](docs/development-status.md)，再读 [重构计划](docs/refactoring-plan.md) 对应阶段。跨环境工作参考 [远程开发与部署计划](docs/pulsegate-remote-plan.md)。教程和早期工作日志记录历史，当前实现以代码和实测为准。
 - 保留已有修改和未跟踪的工具、文档。遵循 [贡献约定](CONTRIBUTING.md)，按任务显式选择文件，区分计划中的 PR 编号、实际提交和已发布版本。完成阶段后同步交接状态与验证证据。
+- 每完成一个计划 PR，单独建分支、验证、提交、推送并创建一个 GitHub 草稿 PR，记录计划编号和实际链接。若依赖尚未合并，先以直接前置分支为目标，前置合并后核对目标分支和差异。合并由维护者决定。
 
 ## 实现边界
 

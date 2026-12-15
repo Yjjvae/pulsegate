@@ -292,6 +292,13 @@ net::Awaitable<void> HttpSession::run() {
                 }
                 co_return false;
             },
+            .cancel_downstream_write =
+                [weak = weak_from_this()] {
+                    if (auto session = weak.lock()) {
+                        net::ErrorCode ignored;
+                        session->socket_.cancel(ignored);
+                    }
+                },
             .observability = observability_};
         auto response = co_await router_->handle(context, std::move(*request));
         current_proxy_.reset();

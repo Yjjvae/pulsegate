@@ -23,6 +23,7 @@ upstreams:
       - upstream-b:9000
     connect_timeout_ms: 300
     response_timeout_ms: 2000
+    downstream_write_timeout_ms: 5000
     max_connections_per_endpoint: 64
 
 logging:

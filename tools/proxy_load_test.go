@@ -35,3 +35,26 @@ func TestBodyValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestBodyFramePeak(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want any
+	}{
+		{"# TYPE pulsegate_proxy_body_frame_peak_bytes gauge\npulsegate_proxy_body_frame_peak_bytes 8200\n", 8200},
+		{"pulsegate_proxy_body_frame_peak_bytes 0\n", 0},
+		{"pulsegate_output_buffer_bytes 12\n", nil},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path != "/metrics" {
+				t.Errorf("unexpected path: %s", req.URL.Path)
+			}
+			w.Write([]byte(tc.text))
+		}))
+		got := bodyFramePeak(server.URL)
+		server.Close()
+		if got != tc.want {
+			t.Errorf("got %v, want %v", got, tc.want)
+		}
+	}
+}
