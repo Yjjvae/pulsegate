@@ -35,44 +35,51 @@ HttpResponseParser::HttpResponseParser(HttpResponseParserLimits limits, bool hea
 }
 
 ResponseParseResult HttpResponseParser::parse(net::Buffer& input) {
-    if (state_ == ResponseParseState::Complete) return ResponseParseResult::Complete;
-    if (state_ == ResponseParseState::Error) return error_result_;
     for (;;) {
-        if (state_ == ResponseParseState::FixedBody) {
-            const auto remaining = expected_body_bytes_ - response_.body.size();
-            const auto count = std::min(remaining, input.readableBytes());
-            if (count != 0) {
-                const auto result = appendBody(input.readableView().substr(0, count));
-                if (result != ResponseParseResult::Complete) return fail(result);
-                input.consume(count);
-            }
-            if (response_.body.size() == expected_body_bytes_) {
+        const auto result = next(input, response_.body);
+        if (result != ResponseParseResult::HeadersReady && result != ResponseParseResult::BodyReady)
+            return result;
+    }
+}
+
+ResponseParseResult HttpResponseParser::next(net::Buffer& input, std::string& body) {
+    for (;;) {
+        if (state_ == ResponseParseState::Complete) return ResponseParseResult::Complete;
+        if (state_ == ResponseParseState::Error) return error_result_;
+        if (state_ == ResponseParseState::FixedBody || state_ == ResponseParseState::ChunkBody ||
+            state_ == ResponseParseState::EofBody) {
+            auto count = input.readableBytes();
+            if (count == 0) return ResponseParseResult::NeedMore;
+            if (state_ == ResponseParseState::FixedBody)
+                count = std::min(count, expected_body_bytes_ - decoded_bytes_);
+            if (state_ == ResponseParseState::ChunkBody) count = std::min(count, chunk_bytes_);
+            if (count > limits_.max_body_bytes - decoded_bytes_)
+                return fail(ResponseParseResult::BodyTooLarge);
+            body.append(input.data(), count);
+            input.consume(count);
+            decoded_bytes_ += count;
+            if (state_ == ResponseParseState::FixedBody && decoded_bytes_ == expected_body_bytes_)
                 state_ = ResponseParseState::Complete;
-                return ResponseParseResult::Complete;
+            if (state_ == ResponseParseState::ChunkBody) {
+                chunk_bytes_ -= count;
+                if (chunk_bytes_ == 0) state_ = ResponseParseState::ChunkEnd;
             }
-            return ResponseParseResult::NeedMore;
+            return ResponseParseResult::BodyReady;
         }
-        if (state_ == ResponseParseState::ChunkBody) {
-            if (input.readableBytes() < chunk_bytes_ + 2) return ResponseParseResult::NeedMore;
-            const auto bytes = input.readableView();
-            if (bytes[chunk_bytes_] != '\r' || bytes[chunk_bytes_ + 1] != '\n')
+        if (state_ == ResponseParseState::ChunkEnd) {
+            if (input.readableBytes() < 2) return ResponseParseResult::NeedMore;
+            if (!input.readableView().starts_with("\r\n"))
                 return fail(ResponseParseResult::BadResponse);
-            const auto result = appendBody(bytes.substr(0, chunk_bytes_));
-            if (result != ResponseParseResult::Complete) return fail(result);
-            input.consume(chunk_bytes_ + 2);
+            input.consume(2);
             state_ = ResponseParseState::ChunkSize;
             continue;
         }
-        if (state_ == ResponseParseState::EofBody) {
-            if (input.readableBytes() != 0) {
-                const auto result = appendBody(input.readableView());
-                if (result != ResponseParseResult::Complete) return fail(result);
-                input.consume(input.readableBytes());
-            }
-            return ResponseParseResult::NeedMore;
-        }
 
         const char* crlf = input.findCrlf();
+        if (state_ == ResponseParseState::ChunkSize &&
+            (crlf ? static_cast<std::size_t>(crlf - input.data()) + 2 : input.readableBytes()) >
+                limits_.max_header_bytes)
+            return fail(ResponseParseResult::HeaderTooLarge);
         if (crlf == nullptr) {
             if ((state_ == ResponseParseState::StatusLine &&
                  input.readableBytes() > limits_.max_status_line_bytes) ||
@@ -103,6 +110,8 @@ ResponseParseResult HttpResponseParser::parse(net::Buffer& input) {
                 std::from_chars(value.data(), value.data() + value.size(), parsed, 16);
             if (error != std::errc{} || end != value.data() + value.size())
                 return fail(ResponseParseResult::BadResponse);
+            if (parsed > limits_.max_body_bytes - decoded_bytes_)
+                return fail(ResponseParseResult::BodyTooLarge);
             chunk_bytes_ = parsed;
             state_ = parsed == 0 ? ResponseParseState::Trailers : ResponseParseState::ChunkBody;
             continue;
@@ -122,8 +131,8 @@ ResponseParseResult HttpResponseParser::parse(net::Buffer& input) {
         if (line.empty()) {
             const auto result = finishHeaders();
             if (result != ResponseParseResult::Complete) return fail(result);
-            if (state_ == ResponseParseState::Complete) return ResponseParseResult::Complete;
-            continue;
+            if (state_ == ResponseParseState::StatusLine) continue;
+            return ResponseParseResult::HeadersReady;
         }
         const auto result = parseHeader(line);
         if (result != ResponseParseResult::Complete) return fail(result);
@@ -167,6 +176,7 @@ HttpResponse HttpResponseParser::takeResponse() {
 void HttpResponseParser::reset(bool head_request) {
     state_ = ResponseParseState::StatusLine;
     response_ = {};
+    decoded_bytes_ = 0;
     expected_body_bytes_ = 0;
     chunk_bytes_ = 0;
     header_bytes_ = 0;
@@ -263,13 +273,6 @@ ResponseParseResult HttpResponseParser::finishHeaders() {
     if (length > limits_.max_body_bytes) return ResponseParseResult::BodyTooLarge;
     expected_body_bytes_ = length;
     state_ = length == 0 ? ResponseParseState::Complete : ResponseParseState::FixedBody;
-    return ResponseParseResult::Complete;
-}
-
-ResponseParseResult HttpResponseParser::appendBody(std::string_view bytes) {
-    if (bytes.size() > limits_.max_body_bytes - response_.body.size())
-        return ResponseParseResult::BodyTooLarge;
-    response_.body.append(bytes);
     return ResponseParseResult::Complete;
 }
 

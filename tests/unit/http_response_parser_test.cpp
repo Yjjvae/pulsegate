@@ -5,6 +5,80 @@
 namespace pulsegate::http {
 namespace {
 
+TEST(HttpResponseParserTest, StreamsLargeBodiesThroughSmallWindowWithoutRetainingPayload) {
+    for (const auto framing :
+         {"Content-Length: 1048576\r\n", "Transfer-Encoding: chunked\r\n", ""}) {
+        net::Buffer input(128, 1024);
+        HttpResponseParser parser;
+        std::string piece;
+        input.append("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\n");
+        input.append(framing);
+        input.append("\r\n");
+        ASSERT_EQ(parser.next(input, piece), ResponseParseResult::HeadersReady);
+        EXPECT_EQ(parser.response().status_code, 200);
+        if (parser.chunked()) input.append("100000;ext=1\r\n");
+        ASSERT_EQ(parser.next(input, piece), ResponseParseResult::NeedMore);
+        for (int i = 0; i < 1024; ++i) {
+            const std::string expected(1024, static_cast<char>(i % 251));
+            input.append(expected);
+            ASSERT_EQ(parser.next(input, piece), ResponseParseResult::BodyReady);
+            EXPECT_EQ(piece, expected);
+            EXPECT_TRUE(parser.response().body.empty());
+            EXPECT_EQ(input.readableBytes(), 0U);
+            piece.clear();
+        }
+        if (parser.chunked()) {
+            input.append("\r");
+            EXPECT_EQ(parser.next(input, piece), ResponseParseResult::NeedMore);
+            input.append("\n0\r\nX-End: yes\r\n\r\n");
+        }
+        if (std::string_view(framing).empty()) {
+            EXPECT_EQ(parser.next(input, piece), ResponseParseResult::NeedMore);
+            EXPECT_EQ(parser.finishOnEof(), ResponseParseResult::Complete);
+            EXPECT_FALSE(parser.reusable());
+        } else {
+            input.append("NEXT");
+            EXPECT_EQ(parser.next(input, piece), ResponseParseResult::Complete);
+            EXPECT_EQ(input.readableView(), "NEXT");
+        }
+    }
+}
+
+TEST(HttpResponseParserTest, DrainingFragmentsDoesNotResetLimitOrSkipChunkEnd) {
+    HttpResponseParser parser({.max_body_bytes = 3});
+    net::Buffer input;
+    std::string piece;
+    input.append("HTTP/1.1 200 OK\r\n\r\nabc");
+    ASSERT_EQ(parser.next(input, piece), ResponseParseResult::HeadersReady);
+    ASSERT_EQ(parser.next(input, piece), ResponseParseResult::BodyReady);
+    piece.clear();
+    input.append("d");
+    EXPECT_EQ(parser.next(input, piece), ResponseParseResult::BodyTooLarge);
+    parser.reset();
+    input.clear();
+    input.append("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXX");
+    ASSERT_EQ(parser.next(input, piece), ResponseParseResult::HeadersReady);
+    ASSERT_EQ(parser.next(input, piece), ResponseParseResult::BodyReady);
+    EXPECT_EQ(parser.next(input, piece), ResponseParseResult::BadResponse);
+    EXPECT_FALSE(parser.reusable());
+}
+
+TEST(HttpResponseParserTest, ConsumesPartialChunkBeforeItsTerminatorArrives) {
+    net::Buffer input;
+    HttpResponseParser parser;
+    input.append("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10000\r\nabc");
+    EXPECT_EQ(parser.parse(input), ResponseParseResult::NeedMore);
+    EXPECT_EQ(input.readableBytes(), 0U);
+    EXPECT_EQ(parser.finishOnEof(), ResponseParseResult::PrematureEof);
+}
+
+TEST(HttpResponseParserTest, ChecksCumulativeLimitAtChunkDeclaration) {
+    net::Buffer input;
+    HttpResponseParser parser({.max_body_bytes = 5});
+    input.append("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n3\r\n");
+    EXPECT_EQ(parser.parse(input), ResponseParseResult::BodyTooLarge);
+}
+
 TEST(HttpResponseParserTest, CompleteFixedLengthResponseWithCloseIsNotReusable) {
     net::Buffer input;
     HttpResponseParser parser;
