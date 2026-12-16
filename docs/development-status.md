@@ -2,7 +2,7 @@
 
 [面试故障复盘](interview-fixes.md)保留了 P1 至 P3 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**2026-12-16 · P0 至 P3 已合入 main，PR 08A 已在本地验证。** PR 08A 先保留独立本地提交，等 PR 09 完成后再分别提审。PR 01 至 08A 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+**2026-12-16 · P0 至 P3 已合入 main，PR 08A、08B 已在本地验证。** 下一步是 P4 的 PR 09，先锁定日志行为再评估 spdlog。PR 08A、08B 各自保留独立本地提交，等 PR 09 完成后再分别提审。PR 01 至 08B 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
 
 保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
@@ -119,6 +119,12 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 - 旧实现两项失败测试均在等待 1 秒后仍未完成 100 毫秒期限的动作。现在 DNS 完成和取消在调用方 strand 上竞争一次唤醒，代理、探测可以在系统解析返回前释放资源。后台解析仍可能占用线程。见[复盘](interview-fixes.md#pr-08a)。
 - Linux 本地 Debug、ASan/UBSan、TSan 各 142/142。定向复测用 `ctest --preset debug -R DnsDeadlineTest --repeat until-fail:20 --output-on-failure --no-tests=error`，五项各 20 次通过。未改配置、添加自动重试或部署到云端。
 - 本机 Docker 对照中，给失败的 upstream-a 系统解析增加 5.5 秒延迟，P3 的 504 用时 5.502 秒，修复后 2.001 秒，之后 B 连续 16 次完整 200。故障初期复用失效连接产生的 502 仍需单独处理。
+
+## PR 08B · 故障转移（2026-12-16 本地验证）
+
+- 基于 PR 08A 的 `c9cffc1`。原版本在首批五项测试中有四项失败。补上 GET、HEAD 发头前的一次切换，独立结算两端状态，共享总期限及全局准入。没有备用端点时保留首次传输错误。
+- Debug、ASan/UBSan、TSan 各 149/149。七项切换测试在 Debug 下各重复 20 次通过。复测用 `ctest --preset debug -R Failover --repeat until-fail:20 --output-on-failure --no-tests=error`。并发测试先等访问日志再核对指标。
+- 本地 Docker 停 A 后，普通场景 15 次、慢 DNS 场景 19 次均由 B 返回完整 200。调整 Compose 冒烟，在停机中、停止后立即、等待健康检查后检查状态及完整正文。本地执行的 56 次业务请求均为完整 200，尚未运行远程 CI 或 ECS。见[复盘](interview-fixes.md#pr-08b)。
 
 ## 合并验证与远端配合
 

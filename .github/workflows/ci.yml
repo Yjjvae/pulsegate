@@ -199,9 +199,23 @@ jobs:
           docker compose exec -T gateway pulsegate --check-config /etc/pulsegate/config.yaml
           curl --fail --silent --show-error http://127.0.0.1:8080/api/first
           curl --fail --silent --show-error http://127.0.0.1:8080/api/second
-          docker compose stop upstream-a
-          sleep 8
-          for attempt in 1 2 3 4; do
-            curl --fail --silent --show-error "http://127.0.0.1:8080/api/after-upstream-a-stop-$attempt" |
-              grep -Fx 'hello from mock upstream'
+          body=$(mktemp)
+          check_request() {
+            local status
+            status=$(curl --silent --show-error --max-time 4 -o "$body" -w '%{http_code}' "http://127.0.0.1:8080/api/$1")
+            test "$status" = 200
+            printf 'hello from mock upstream\n' | cmp - "$body"
+          }
+          docker compose stop upstream-a &
+          stopper=$!
+          while kill -0 "$stopper" 2>/dev/null; do
+            check_request during-stop
+            sleep 0.25
           done
+          wait "$stopper"
+          for attempt in {1..12}; do
+            check_request "after-stop-$attempt"
+          done
+          sleep 8
+          check_request after-health-checks
+          rm -f "$body"
