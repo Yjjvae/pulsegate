@@ -14,15 +14,19 @@
 namespace pulsegate::http {
 struct ProbeTransport : std::enable_shared_from_this<ProbeTransport> {
     explicit ProbeTransport(net::asio::any_io_executor executor)
-        : resolver(executor), socket(executor), timer(executor) {}
-    net::tcp::resolver resolver;
+        : lookup(std::make_shared<net::ResolveOperation>(executor)),
+          socket(executor),
+          timer(executor) {}
+    std::shared_ptr<net::ResolveOperation> lookup;
     net::tcp::socket socket;
     net::asio::steady_timer timer;
-    bool timed_out{false};
+
+    bool cancelled{false};
 
     void cancel() {
+        cancelled = true;
         timer.cancel();
-        resolver.cancel();
+        lookup->cancel();
         net::ErrorCode ignored;
         socket.cancel(ignored);
         socket.close(ignored);
@@ -100,6 +104,10 @@ net::Awaitable<void> HealthChecker::run() {
 
 net::Awaitable<void> HealthChecker::probeAndPublish(UpstreamEndpoint endpoint,
                                                     std::size_t probe_id) {
+    if (stopping_) {
+        --active_probes_;
+        co_return;
+    }
     auto transport = std::make_shared<ProbeTransport>(strand_);
     active_cancellations_.emplace(probe_id, [weak = std::weak_ptr<ProbeTransport>(transport)] {
         if (const auto locked = weak.lock()) locked->cancel();
@@ -119,17 +127,12 @@ net::Awaitable<bool> HealthChecker::probe(const UpstreamEndpoint& endpoint,
                                           std::shared_ptr<ProbeTransport> transport) {
     transport->timer.expires_after(config_.timeout);
     transport->timer.async_wait([transport](const net::ErrorCode& error) {
-        if (!error) {
-            transport->timed_out = true;
-            transport->resolver.cancel();
-            net::ErrorCode ignored;
-            transport->socket.cancel(ignored);
-            transport->socket.close(ignored);
-        }
+        if (!error) transport->cancel();
     });
     net::ErrorCode error;
-    const auto resolved = co_await transport->resolver.async_resolve(
-        endpoint.host, endpoint.service, net::asio::redirect_error(net::use_awaitable, error));
+    const auto resolved =
+        co_await transport->lookup->resolve(endpoint.host, endpoint.service, error);
+    if (transport->cancelled) co_return false;
     if (!error) {
         co_await net::asio::async_connect(transport->socket, resolved,
                                           net::asio::redirect_error(net::use_awaitable, error));
@@ -149,7 +152,7 @@ net::Awaitable<bool> HealthChecker::probe(const UpstreamEndpoint& endpoint,
     transport->timer.cancel();
     net::ErrorCode ignored;
     transport->socket.close(ignored);
-    if (error || transport->timed_out) co_return false;
+    if (error || transport->cancelled) co_return false;
     const std::string_view status(bytes.data(), count);
     co_return status.starts_with("HTTP/1.1 2") || status.starts_with("HTTP/1.0 2");
 }

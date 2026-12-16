@@ -59,6 +59,7 @@ target_sources(
     net/deadline.cpp
     net/endpoint.cpp
     net/listener.cpp
+    net/resolve_operation.cpp
 )
 target_include_directories(
   pulsegate_net

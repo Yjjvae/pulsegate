@@ -116,6 +116,10 @@ HEAD、204、304 只写响应头。请求正文仍在大小限制内完整读入
 `/healthz`，2 秒一轮；连续 3 次失败会摘除端点，连续 2 次成功会恢复。Health Probe 使用独立连接，
 不会占用业务池。WebSocket Upgrade、请求 chunked 和自动重试尚未实现。
 
+业务请求的 DNS 期限默认为 2 秒，主动探测的总期限默认为 500 毫秒。解析未完成时，
+前者可返回 504，后者记一次探测失败。已进入系统解析器的调用可能继续占用后台线程，
+迟到结果会被忽略。停止一个容器后，摘除前仍可能出现 502 或 504。见[故障复盘](docs/interview-fixes.md#pr-08a)。
+
 手工验证连接复用时，将示例复制为 `config/pulsegate.local.yaml`，仅保留 `127.0.0.1:9001` 端点。
 用 `python3 tools/mock_upstream.py --port 9001 --name upstream-a --keep-alive` 启动上游，
 通过 `--config config/pulsegate.local.yaml` 启动网关。连续访问 `/proxy/one` 和 `/proxy/two`，

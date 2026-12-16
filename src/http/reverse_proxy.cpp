@@ -285,13 +285,13 @@ net::Awaitable<bool> ProxySession::resolve() {
     state_ = ProxyState::Resolving;
     armPhase(limits_.dns_timeout, ProxyStopReason::DnsTimeout);
     net::ErrorCode error;
-    resolved_ = co_await connection_->resolver().async_resolve(
-        upstream_.host, upstream_.service,
-        net::asio::redirect_error(
-            net::asio::bind_executor(connection_->executor(), net::use_awaitable), error));
+    lookup_ = std::make_shared<net::ResolveOperation>(executor_);
+    resolved_ = co_await lookup_->resolve(upstream_.host, upstream_.service, error);
+    lookup_.reset();
     phase_deadline_->disarm();
+    if (stop_reason_ != ProxyStopReason::None) co_return false;
     if (error || resolved_.empty()) {
-        if (stop_reason_ == ProxyStopReason::None) stop_reason_ = ProxyStopReason::InternalError;
+        stop_reason_ = ProxyStopReason::InternalError;
         co_return false;
     }
     co_return true;
@@ -463,6 +463,7 @@ void ProxySession::cancelInExecutor(ProxyStopReason reason) {
         reason = ProxyStopReason::DownstreamTimeout;
     stop_reason_ = reason;
     state_ = ProxyState::Cancelled;
+    if (lookup_) lookup_->cancel();
     connection_->cancelAndClose();
     if (writing_ && cancel_write_) cancel_write_();
 }

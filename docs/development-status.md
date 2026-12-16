@@ -2,7 +2,7 @@
 
 [面试故障复盘](interview-fixes.md)保留了 P1 至 P3 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**2026-12-15 · P0 至 P3 已在本机完成。下一步是 P4 的 PR 09，先用测试锁定日志队列满时的丢弃行为，再评估 spdlog。** PR 01 至 08 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+**2026-12-16 · P0 至 P3 已合入 main，PR 08A 已在本地验证。** PR 08A 先保留独立本地提交，等 PR 09 完成后再分别提审。PR 01 至 08A 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
 
 保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
@@ -112,6 +112,13 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 - 新增 `upstreams[].downstream_write_timeout_ms`，默认 5000 毫秒，修改需重启。单次写或总期限在写入中到期时记录 `downstream_timeout` 并丢弃租约，上游健康与熔断均按中性结算。客户端主动断开及两种超时都用单槽池验证后续请求。进程用例在首字节后发送 SIGTERM，确认宽限期后两端关闭。
 - 默认 Debug、ASan/UBSan、TSan 分别通过 137/137，启用示例与警告即错误的 Debug 通过 148/148。11 项定向测试各重复 10 次通过。加强断开断言后再次全量验证，并对客户端断开和进程测试各重复 10 次。Go 负载工具单测通过，P0 至 P3 共 96 份压测 YAML 均通过当前 Release 的配置检查。独立本机 Compose 前四次为 A、B、A、B，停止 A 等 8 秒后连续八次由 B 返回完整 200，临时容器和网络已清理。未运行远端 CI 或部署。
 - [P3 压测与复现记录](benchmarks/p3-proxy-baseline.md)包含六组诊断、27 轮主实验和 P2/P3 同机交替对照。24 轮代理共 406,142 个完整 200，零错误。100 并发下待写正文帧峰值最高 459,200 字节，历史版本缺少该指标时标为 null。1 MiB 复用交替对照中，P2 和 P3 各两轮的平均峰值 RSS 分别为 233.32 和 9.50 MiB。
+
+## PR 08A · DNS 等待期限（2026-12-16 本地验证）
+
+- 起点为 `main` 的 `1057242`。此前计划 PR 01 至 05 合入 [#39](https://github.com/Yjjvae/pulsegate/pull/39)，PR 06 至 08 分别合入 [#40](https://github.com/Yjjvae/pulsegate/pull/40)、[#41](https://github.com/Yjjvae/pulsegate/pull/41)、[#42](https://github.com/Yjjvae/pulsegate/pull/42)。
+- 旧实现两项失败测试均在等待 1 秒后仍未完成 100 毫秒期限的动作。现在 DNS 完成和取消在调用方 strand 上竞争一次唤醒，代理、探测可以在系统解析返回前释放资源。后台解析仍可能占用线程。见[复盘](interview-fixes.md#pr-08a)。
+- Linux 本地 Debug、ASan/UBSan、TSan 各 142/142。定向复测用 `ctest --preset debug -R DnsDeadlineTest --repeat until-fail:20 --output-on-failure --no-tests=error`，五项各 20 次通过。未改配置、添加自动重试或部署到云端。
+- 本机 Docker 对照中，给失败的 upstream-a 系统解析增加 5.5 秒延迟，P3 的 504 用时 5.502 秒，修复后 2.001 秒，之后 B 连续 16 次完整 200。故障初期复用失效连接产生的 502 仍需单独处理。
 
 ## 合并验证与远端配合
 
