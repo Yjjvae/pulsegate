@@ -16,13 +16,13 @@ class ReleaseTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.tmp = Path(directory.name)
         self.out = self.tmp / "release"
-        self.refs = self.tmp / "refs"
-        self.refs.write_text("".join(
-            f"127.0.0.1:15000/pulsegate/{name}@sha256:{digit * 64}\n"
-            for name, digit in (("gateway", "a"), ("mock", "b"))))
+        docker = self.tmp / "docker"
+        docker.write_text("#!/bin/sh\necho gateway-id\necho mock-id\n")
+        docker.chmod(0o700)
 
     def prepare(self):
-        return subprocess.run(["python3", HERE / "prepare.py", ROOT, self.refs, self.out],
+        return subprocess.run(["python3", HERE / "prepare.py", ROOT, self.out],
+                              env=dict(os.environ, PATH=f"{self.tmp}:{os.environ['PATH']}"),
                               capture_output=True, text=True)
 
     def test_pinned_private_compose(self):
@@ -33,7 +33,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(model["name"], "pulsegate-ecs")
         for name, service in model["services"].items():
             self.assertNotIn("build", service)
-            self.assertIn("@sha256:", service["image"])
+            self.assertRegex(service["image"], r"^pulsegate-ecs/(gateway|mock):[a-f0-9]{7}$")
             self.assertEqual(service["pull_policy"], "never")
             if name == "gateway":
                 port, = service["ports"]
@@ -42,10 +42,9 @@ class ReleaseTest(unittest.TestCase):
             else:
                 self.assertFalse(service.get("ports"))
 
-    def test_reject_mutable_tag(self):
-        self.refs.write_text(self.refs.read_text().replace("@sha256:" + "a" * 64, ":latest"))
-        self.assertNotEqual(self.prepare().returncode, 0)
-        self.assertFalse(self.out.exists())
+    def test_pin_loaded_images(self):
+        self.assertEqual(self.prepare().returncode, 0)
+        self.assertEqual((self.out / "images.ids").read_text(), "gateway-id\nmock-id\n")
 
     def test_health_rejects_wrong_body_or_status(self):
         for name, script in (

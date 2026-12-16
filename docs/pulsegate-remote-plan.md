@@ -88,7 +88,7 @@ tools/benchmark_proxy.sh
 
 ## D3
 
-2026-12-16，在 ECS 上完成[单机私有仓库、版本化发布与自动回退](../deploy/compose/README.md)。应用基于已合并 PR #42 的 `105724220cdd9bf7bcf9ecb028fba99e6583a43b`。P4 尚未进入这个镜像。独立检出后使用 Dockerfile 的 runtime 和 mock-upstream 阶段，离线提供固定提交的 yaml-cpp 源码，镜像包和发布工具经 SHA-256 校验后导入。两个仓库的 manifest 摘要分别为
+2026-12-16，首轮在 ECS 上验证同机 Registry 和版本化回退，后续已精简为[本地镜像发布](../deploy/compose/README.md)。应用基于已合并 PR #42 的 `105724220cdd9bf7bcf9ecb028fba99e6583a43b`。P4 尚未进入这个镜像。独立检出后使用 Dockerfile 的 runtime 和 mock-upstream 阶段，离线提供固定提交的 yaml-cpp 源码，镜像包和发布工具经 SHA-256 校验后导入。两个仓库的 manifest 摘要分别为
 
 - gateway `sha256:b9ce1dc7e0063c4b75a970cc75eb23dffb5a46bb84ac1687b39f8fe96cb9cf40`
 - mock `sha256:bf6754426dfcf96947cbcd4517c37f0571cc3059ca4a4b9e265f9539989f414d`
@@ -101,3 +101,16 @@ tools/benchmark_proxy.sh
 | 实例正常重启 | 启动期间有连接被拒绝，完成就绪后 /livez、/readyz、/api/hello 均为 200，正文正确，两个上游成功计数均非零。仓库和网关只监听回环 |
 
 部署测试 3/3。原始记录保存在部署工作目录的 fault.log、release.log、refs、reboot.log 和云端受限 attempt 目录，不提交真实配置。下一阶段待 P4 的日志和指标语义稳定后再固定仪表盘、采集和告警。
+
+### 单机精简和上游故障复测
+
+D3 精简后直接使用本地镜像标签和镜像 ID，保留当前和上一版本，取消同机仓库和发布脚本。切换前校验 YAML，启动时保留文件、镜像与端口检查，启动后由 systemd 统一验收代理响应。
+
+2026-12-16，临时检出本地 PR 08B 的 `b04b6be`（含 08A），通过 ECS Compose 双上游环境复测。此提交未随部署 PR 一起发布。每轮后台执行 docker compose stop upstream-a，发起两次 GET，等待停止完成再发十次。请求间隔约 0.3 秒，逐次检查状态和完整正文。恢复后另发 30 次请求检查服务与两台上游的成功计数。
+
+| 客户端超时 | 完整 200 | 耗时中位数 | 最慢 |
+|---|---:|---:|---:|
+| 3 秒 | 12/12 | 1.17 ms | 2.002 s |
+| 15 秒 | 12/12 | 1.12 ms | 2.001 s |
+
+两轮均未重现客户端 502、504 或超时。每轮 A 的 timeout 和 truncated 计数各增加 1，B 的成功计数增加 11。上游失败仍有约 2 秒的尾延迟。本次只覆盖顺序 GET，无法据此推断并发下的失败率或其他方法的重试行为。

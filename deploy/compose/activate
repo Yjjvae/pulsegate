@@ -35,7 +35,6 @@ recover() {
   switch_link "$previous"
   systemctl reset-failed "$unit" || true
   systemctl start "$unit"
-  (cd current && bash health)
   echo "Restored $previous" >&2
   exit 1
 }
@@ -45,6 +44,5 @@ trap 'exit 1' INT TERM
 systemctl stop "$unit"
 switch_link "$candidate"
 systemctl start "$unit"
-(cd current && bash health)
 trap - EXIT INT TERM
 echo "Active: $candidate"

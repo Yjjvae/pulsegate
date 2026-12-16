@@ -1,13 +1,13 @@
 [Unit]
 Description=PulseGate private Compose demo
 Requires=docker.service
-After=docker.service network-online.target pulsegate-registry.service
+After=docker.service network-online.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/pulsegate/current
-ExecStartPre=/bin/bash ./check
+ExecStartPre=/bin/bash ./check --startup
 ExecStart=/usr/bin/docker compose up -d --wait --wait-timeout 75 --no-build
 ExecStartPost=/bin/bash ./health
 ExecStop=/usr/bin/docker compose stop
