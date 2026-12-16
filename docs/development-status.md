@@ -2,7 +2,7 @@
 
 [面试故障复盘](interview-fixes.md)保留了 P1 至 P3 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**2026-12-15 · P0 至 P3 已在本机完成。下一步是 P4 的 PR 09，先用测试锁定日志队列满时的丢弃行为，再评估 spdlog。** PR 01 至 08 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+**2026-12-15 · P0 至 P3 已在本机完成。下一步是 P4 的 PR 09，先用测试锁定日志队列满时的丢弃行为，再评估 spdlog。** PR 01 至 08 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。部署线已独立完成 [D3 私有镜像仓库与自动回退](pulsegate-remote-plan.md#d3)，下一步为 P4 稳定后的 D4 监控。
 
 保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 

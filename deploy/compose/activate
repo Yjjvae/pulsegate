@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Switch an existing, healthy systemd-managed installation.
+set -euo pipefail
+cd /opt/pulsegate
+exec 9>.deployment.lock
+flock -n 9 || exit 75
+version=${1:?release id}
+[[ $version =~ ^[[:alnum:]][[:alnum:]_.-]*$ ]] || exit 2
+candidate="releases/$version"
+previous=$(readlink -f current)
+test -d "$candidate"
+test ! -L "$candidate"
+test "$previous" != "$(realpath "$candidate")"
+unit=pulsegate-demo.service
+systemctl is-active --quiet "$unit"
+(cd "$previous" && bash health)
+(cd "$candidate" && bash check)
+log=$(mktemp -d /opt/pulsegate/attempt.XXXXXXXX)
+echo "Diagnostics: $log"
+printf '%s\n' "$previous" "$candidate" >"$log/versions"
+
+switch_link() {
+  ln -s "$(realpath "$1")" "$log/next"
+  mv -Tf "$log/next" current
+}
+
+recover() {
+  trap - EXIT INT TERM
+  set +e
+  journalctl -u "$unit" -n 100 --no-pager >"$log/service.log"
+  (cd current && docker compose logs --no-color --tail 150) >"$log/containers.log" 2>&1
+  systemctl stop "$unit"
+  (cd current && docker compose stop)
+  set -e
+  switch_link "$previous"
+  systemctl reset-failed "$unit" || true
+  systemctl start "$unit"
+  (cd current && bash health)
+  echo "Restored $previous" >&2
+  exit 1
+}
+
+trap recover EXIT
+trap 'exit 1' INT TERM
+systemctl stop "$unit"
+switch_link "$candidate"
+systemctl start "$unit"
+(cd current && bash health)
+trap - EXIT INT TERM
+echo "Active: $candidate"

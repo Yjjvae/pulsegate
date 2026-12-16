@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run on the build or deployment host after loading trusted images.
+set -euo pipefail
+sha=${1:?full source SHA}
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || exit 2
+registry=127.0.0.1:15000/pulsegate
+for component in gateway mock; do
+  image="$registry/$component"
+  id=$(docker image inspect --format '{{.Id}}' "pulsegate-ecs/$component:${sha:0:7}")
+  docker tag "$id" "$image:$sha"
+  digest=$(docker push "$image:$sha" | tee /dev/stderr | awk '/digest: sha256:/ {print $3}')
+  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+  docker pull "$image@$digest" >&2
+  test "$(docker image inspect --format '{{.Id}}' "$image@$digest")" = "$id"
+  echo "$image@$digest"
+done
