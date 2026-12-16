@@ -184,11 +184,11 @@ echo "$?" # 预期 0
 
 ## 日志与可观测性
 
-每个已完成请求都会产生 access log。日志只保留请求 ID、方法、**不含 Query 的路径**、状态码、耗时、
+默认在请求完成时记录 access log。日志只保留请求 ID、方法、**不含 Query 的路径**、状态码、耗时、
 输入/输出字节数、选定的上游和传输结果 `outcome`；不会记录 Authorization、Cookie 或请求 Body。请求耗时使用
-`steady_clock`。`AsyncLogger` 在专用线程写出 JSON（或 YAML 配置的 `text` 格式），队列默认最多 4096 条；
+`steady_clock`。`AsyncLogger` 按提交时的配置生成 JSON 或 `text`，由 spdlog 专用线程写出，队列默认最多 4096 条；
 队满时直接丢弃新日志，不阻塞 `io_context`，并增加 `pulsegate_logs_dropped_total`。SIGHUP 成功发布新的
-logging 快照后，日志级别和格式会随即更新。
+logging 快照后，新提交的日志使用新级别和格式，已入队的日志保持原格式。正常退出会等待写出队列内的日志，输出端持续阻塞可能延迟退出。
 
 `/metrics` 采用 Prometheus text 格式，包含 HTTP 请求计数与耗时直方图、连接接受/拒绝与活动数、上游
 请求/连接耗时、限流、熔断状态、活跃协程、连接池 waiter、输出 Buffer 与日志丢弃计数。指标标签

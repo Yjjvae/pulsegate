@@ -2,18 +2,14 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
-#include <stop_token>
 #include <string>
 #include <string_view>
-#include <thread>
 
 namespace pulsegate::http {
 
@@ -37,8 +33,8 @@ struct RequestLog {
     std::string outcome{};
 };
 
-// The caller only acquires a mutex long enough to append to a bounded queue.
-// The sink runs on this object's dedicated thread, never on an Asio worker.
+// Producers format one line and submit without waiting for queue space.
+// The sink runs on a dedicated worker.
 class AsyncLogger {
    public:
     using Sink = std::function<void(std::string_view)>;
@@ -53,18 +49,10 @@ class AsyncLogger {
     void setLogging(LogLevel level, bool json) noexcept;
 
    private:
-    void run(std::stop_token stop_token);
-    [[nodiscard]] std::string format(const RequestLog& entry) const;
-
-    LoggerConfig config_;
-    Sink sink_;
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    std::deque<RequestLog> queue_;
-    std::jthread worker_;
-    std::atomic<LogLevel> level_;
-    std::atomic_bool json_;
-    std::atomic_uint64_t dropped_{0};
+    struct Backend;
+    enum class Format { Disabled, Json, Text };
+    std::atomic<Format> format_{Format::Disabled};
+    std::unique_ptr<Backend> backend_;
 };
 
 // A low-cardinality, process-local Prometheus registry. Labels deliberately

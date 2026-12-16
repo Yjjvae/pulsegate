@@ -84,3 +84,10 @@ The benchmark drivers already generate YAML and use `--config FILE`. To check a
 saved trial without binding its port or contacting the fixture, run
 `build/release/app/pulsegate --check-config PATH_TO_TRIAL.yaml`. Use an explicit
 `PULSEGATE_BIN` for the version under test. See [configuration migration](../docs/config-migration.md).
+
+## Access log comparison
+
+The default `-log-level critical` in `tools/proxy_load.go` keeps access logging
+disabled for baseline runs. Use `-log-level info` to enable JSON access logs and
+redirect stderr to a separate file per trial. Each result records `log_level`.
+See the [PR 09 comparison](../docs/benchmarks/p4-logging.md).
