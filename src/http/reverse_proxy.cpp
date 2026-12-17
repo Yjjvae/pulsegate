@@ -285,7 +285,7 @@ net::Awaitable<ProxyResult> ProxySession::forwardUntil(
         if (auto locked = weak.lock()) locked->cancelInExecutor(ProxyStopReason::TotalTimeout);
     });
     const auto cleanup = runtime::makeScopeExit([this] { disarmTimers(); });
-    if (!connection_->isOpen() && (!co_await resolve() || !co_await connect())) {
+    if (!connection_->isOpen() && (!co_await resolve() || !co_await connect(context))) {
         co_return ProxyResult{.error = errorForStopReason(), .response = {}, .upstream = upstream_};
     }
     {
@@ -316,14 +316,20 @@ net::Awaitable<bool> ProxySession::resolve() {
     co_return true;
 }
 
-net::Awaitable<bool> ProxySession::connect() {
+net::Awaitable<bool> ProxySession::connect(const RequestContext& context) {
     state_ = ProxyState::Connecting;
     armPhase(limits_.connect_timeout, ProxyStopReason::ConnectTimeout);
     net::ErrorCode error;
+    const auto started = std::chrono::steady_clock::now();
     co_await net::asio::async_connect(
         connection_->socket(), resolved_,
         net::asio::redirect_error(
             net::asio::bind_executor(connection_->executor(), net::use_awaitable), error));
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    if (context.observability) {
+        const auto result = !error ? "success" : outcomeName(errorForStopReason());
+        context.observability->metrics().recordConnect(context.upstream, result, elapsed);
+    }
     phase_deadline_->disarm();
     if (error) {
         if (stop_reason_ == ProxyStopReason::None) stop_reason_ = ProxyStopReason::InternalError;
@@ -556,6 +562,13 @@ void ReverseProxy::stop() const {
 
 net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
                                                       HttpRequest request) const {
+    const auto started = std::chrono::steady_clock::now();
+    const auto measure = runtime::makeScopeExit([&] {
+        if (context.observability) {
+            context.observability->metrics().recordProxy(std::chrono::steady_clock::now() -
+                                                         started);
+        }
+    });
     std::size_t observed = state_->in_flight.load(std::memory_order_relaxed);
     while (observed < state_->limits.max_in_flight_requests &&
            !state_->in_flight.compare_exchange_weak(
@@ -638,12 +651,12 @@ net::Awaitable<ProxyResult> ReverseProxy::tryEndpoint(
     });
     context.upstream = endpoint.host + ":" + endpoint.service;
     const auto pool = state_->poolFor(index, context.executor);
-    const auto upstream_started = std::chrono::steady_clock::now();
     net::ErrorCode acquire_error;
     UpstreamLease lease;
     if (pool)
         lease = co_await pool->asyncAcquireUntil(
-            deadline, net::asio::redirect_error(net::use_awaitable, acquire_error));
+            deadline, context.observability,
+            net::asio::redirect_error(net::use_awaitable, acquire_error));
     const bool expired = std::chrono::steady_clock::now() >= deadline;
     if (expired || acquire_error || !lease.valid()) {
         if (lease.valid()) pool->discard(std::move(lease), DiscardReason::Timeout);
@@ -696,9 +709,7 @@ net::Awaitable<ProxyResult> ReverseProxy::tryEndpoint(
                               : state == CircuitState::Open ? "open"
                                                             : "half_open");
         context.observability->metrics().recordUpstream(
-            context.upstream, result.error == ProxyError::None ? "success" : context.proxy_outcome,
-            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
-                                                                  upstream_started));
+            context.upstream, result.error == ProxyError::None ? "success" : context.proxy_outcome);
     }
     if (result.response.already_written)
         result.response.status_code = result.sent_status;

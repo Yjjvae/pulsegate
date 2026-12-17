@@ -89,11 +89,14 @@ std::optional<Route> Router::match(HttpMethod method, std::string_view target) c
 net::Awaitable<HttpResponse> Router::handle(RequestContext& context, HttpRequest request) const {
     if (global_limiter_) {
         const auto decision = global_limiter_->check(clientKey(context));
+        if (const auto obs = observability()) {
+            obs->metrics().recordRateLimit("global", "global", decision.allowed,
+                                           decision.key_capacity_exhausted);
+        }
         if (!decision.allowed) {
             auto response = makeRateLimited(decision);
             response.headers.set("X-Request-Id", context.request_id);
             context.route_name = "global";
-            if (observability_) observability_->metrics().recordRateLimitRejection("global");
             co_return response;
         }
     }
@@ -130,10 +133,13 @@ net::Awaitable<HttpResponse> Router::handle(RequestContext& context, HttpRequest
         if (limiter != route_limiters->end()) {
             decision = limiter->second->check(clientKey(context));
             allowed = decision->allowed;
+            if (const auto obs = observability()) {
+                obs->metrics().recordRateLimit("route", iterator->name, allowed,
+                                               decision->key_capacity_exhausted);
+            }
         }
         if (!allowed) {
             response = makeRateLimited(*decision);
-            if (observability_) observability_->metrics().recordRateLimitRejection(iterator->name);
         } else {
             try {
                 response = co_await iterator->handler(context, std::move(request));
@@ -148,40 +154,6 @@ net::Awaitable<HttpResponse> Router::handle(RequestContext& context, HttpRequest
 
 std::string Router::nextRequestId() {
     return std::to_string(next_request_id_.fetch_add(1, std::memory_order_relaxed));
-}
-
-std::string Router::rateLimitMetrics() const {
-    const auto append = [](std::string& output, std::string_view scope,
-                           const RateLimitStats& stats) {
-        const auto add = [&output, scope](std::string_view outcome, std::uint64_t value) {
-            output.append("pulsegate_rate_limit_requests_total{scope=\"");
-            output.append(scope);
-            output.append("\",outcome=\"");
-            output.append(outcome);
-            output.append("\"} ");
-            output.append(std::to_string(value));
-            output.push_back('\n');
-        };
-        add("allowed", stats.allowed);
-        add("rejected", stats.rejected);
-        add("key_capacity", stats.rejected_key_capacity);
-    };
-
-    std::string output;
-    output.append("# TYPE pulsegate_rate_limit_requests_total counter\n");
-    if (global_limiter_) append(output, "global", global_limiter_->stats());
-
-    RateLimitStats routes;
-    const auto route_limiters = route_limiters_.load(std::memory_order_acquire);
-    for (const auto& [name, limiter] : *route_limiters) {
-        static_cast<void>(name);
-        const auto stats = limiter->stats();
-        routes.allowed += stats.allowed;
-        routes.rejected += stats.rejected;
-        routes.rejected_key_capacity += stats.rejected_key_capacity;
-    }
-    if (!route_limiters->empty()) append(output, "route", routes);
-    return output;
 }
 
 std::string_view Router::pathPart(std::string_view target) noexcept {

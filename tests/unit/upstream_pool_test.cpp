@@ -10,6 +10,8 @@
 #include <boost/asio/use_future.hpp>
 #include <thread>
 
+#include "pulsegate/http/observability.h"
+
 namespace pulsegate::http {
 namespace {
 namespace asio = boost::asio;
@@ -189,19 +191,30 @@ class SingleSlotPoolTest : public testing::Test {
         // Drain all ready work, including both strand posts, without waiting for timers.
         context.poll();
         ASSERT_EQ(completed, "A");
+        EXPECT_NE(obs->renderPrometheus().find("pulsegate_upstream_pool_waiters 2\n"),
+                  std::string::npos);
+    }
+
+    void TearDown() override {
+        const auto text = obs->renderPrometheus();
+        EXPECT_NE(text.find("pulsegate_upstream_pool_waiters 0\n"), std::string::npos);
+        EXPECT_NE(text.find("pulsegate_upstream_pool_wait_duration_seconds_count 2\n"),
+                  std::string::npos);
     }
 
     void acquire(char name) {
-        pool->asyncAcquire(asio::bind_executor(
-            context.get_executor(), [this, name](net::ErrorCode error, UpstreamLease lease) {
-                completed += name;
-                errors.push_back(error);
-                EXPECT_EQ(lease.valid(), !error);
-                if (lease.valid()) {
-                    EXPECT_FALSE(held.valid());
-                    held = std::move(lease);
-                }
-            }));
+        pool->asyncAcquireUntil(
+            std::chrono::steady_clock::time_point::max(), obs,
+            asio::bind_executor(context.get_executor(),
+                                [this, name](net::ErrorCode error, UpstreamLease lease) {
+                                    completed += name;
+                                    errors.push_back(error);
+                                    EXPECT_EQ(lease.valid(), !error);
+                                    if (lease.valid()) {
+                                        EXPECT_FALSE(held.valid());
+                                        held = std::move(lease);
+                                    }
+                                }));
     }
 
     void checkFifo(bool reused) {
@@ -224,6 +237,7 @@ class SingleSlotPoolTest : public testing::Test {
         for (const auto& error : errors) EXPECT_FALSE(error);
     }
 
+    std::shared_ptr<Observability> obs = std::make_shared<Observability>();
     asio::io_context context;
     std::shared_ptr<UpstreamPool> pool = std::make_shared<UpstreamPool>(
         context.get_executor(), PoolLimits{.max_connections = 1,

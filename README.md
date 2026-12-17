@@ -190,10 +190,9 @@ echo "$?" # 预期 0
 队满时直接丢弃新日志，不阻塞 `io_context`，并增加 `pulsegate_logs_dropped_total`。SIGHUP 成功发布新的
 logging 快照后，新提交的日志使用新级别和格式，已入队的日志保持原格式。正常退出会等待写出队列内的日志，输出端持续阻塞可能延迟退出。
 
-`/metrics` 采用 Prometheus text 格式，包含 HTTP 请求计数与耗时直方图、连接接受/拒绝与活动数、上游
-请求/连接耗时、限流、熔断状态、活跃协程、连接池 waiter、输出 Buffer 与日志丢弃计数。指标标签
-只使用 HTTP 方法、状态类别、路由名和配置的上游名；不会使用 request ID、客户端 IP、用户 ID 或完整
-URL，避免不可控的时序数据基数。
+`/metrics` 通过 prometheus-cpp core 输出 Prometheus 文本，不新增监听端口。连接池实际排队、TCP 新建连接和一次完整代理调用分别计时。复用连接不会增加建连样本，故障切换也只记一次代理总耗时。升级前请核对[指标映射和 PromQL 示例](docs/metrics.md)，尤其是同名建连耗时指标的口径变化。
+
+指标标签只使用方法、状态类别、路由名、配置的上游端点和有限枚举。请求 ID、客户端地址、限流键与完整 URL 不进入标签。
 
 `pulsegate_proxy_body_frame_bytes` 统计当前等待写完的代理正文帧总字节数，
 `pulsegate_proxy_body_frame_peak_bytes` 记录进程启动以来的峰值。两个值都包含分块编码开销，

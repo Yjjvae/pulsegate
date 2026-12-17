@@ -57,7 +57,6 @@ class Router {
     [[nodiscard]] std::optional<Route> match(HttpMethod method, std::string_view target) const;
     net::Awaitable<HttpResponse> handle(RequestContext& context, HttpRequest request) const;
     [[nodiscard]] std::string nextRequestId();
-    [[nodiscard]] std::string rateLimitMetrics() const;
     void setObservability(std::shared_ptr<Observability> observability);
     [[nodiscard]] std::shared_ptr<Observability> observability() const;
     void setReadyCallback(std::function<bool()> callback);

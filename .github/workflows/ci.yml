@@ -198,6 +198,7 @@ jobs:
           done
           docker compose exec -T gateway test -s /usr/share/doc/pulsegate/spdlog.LICENSE
           docker compose exec -T gateway test -s /usr/share/doc/pulsegate/fmt.LICENSE
+          docker compose exec -T gateway test -s /usr/share/doc/pulsegate/prometheus-cpp.LICENSE
           docker compose exec -T gateway pulsegate --check-config /etc/pulsegate/config.yaml
           curl --fail --silent --show-error http://127.0.0.1:8080/api/first
           curl --fail --silent --show-error http://127.0.0.1:8080/api/second
@@ -220,4 +221,8 @@ jobs:
           done
           sleep 8
           check_request after-health-checks
+          curl --fail --silent --show-error http://127.0.0.1:8080/metrics >"$body"
+          grep -Fx 'pulsegate_upstream_pool_waiters 0' "$body"
+          grep -F 'pulsegate_upstream_connect_duration_seconds_count{' "$body"
+          grep -E '^pulsegate_proxy_duration_seconds_count [1-9][0-9]*$' "$body"
           rm -f "$body"

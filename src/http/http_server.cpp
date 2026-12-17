@@ -654,12 +654,11 @@ std::shared_ptr<Router> HttpServer::makeDefaultRouter(
     const auto metrics = [weak_router](RequestContext&,
                                        HttpRequest) -> net::Awaitable<HttpResponse> {
         HttpResponse response;
-        response.body = "pulsegate_ready 1\n";
         if (const auto locked_router = weak_router.lock()) {
             if (const auto observability = locked_router->observability()) {
-                response.body.append(observability->renderPrometheus());
+                observability->metrics().setReady(locked_router->ready());
+                response.body = observability->renderPrometheus();
             }
-            response.body.append(locked_router->rateLimitMetrics());
         }
         response.headers.add("Content-Type", "text/plain; version=0.0.4");
         co_return response;

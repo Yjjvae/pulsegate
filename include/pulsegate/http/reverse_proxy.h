@@ -115,7 +115,7 @@ class ProxySession : public std::enable_shared_from_this<ProxySession> {
     net::Awaitable<ProxyResult> forwardUntil(RequestContext& context, const HttpRequest& request,
                                              std::chrono::steady_clock::time_point deadline);
     net::Awaitable<bool> resolve();
-    net::Awaitable<bool> connect();
+    net::Awaitable<bool> connect(const RequestContext& context);
     net::Awaitable<bool> sendRequest(const std::string& bytes);
     net::Awaitable<ProxyResult> forwardResponse(RequestContext& context, bool head, bool close);
     net::Awaitable<bool> writeFrame(RequestContext& context, std::string frame);

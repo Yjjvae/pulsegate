@@ -73,6 +73,30 @@ set_property(TARGET spdlog APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
   "$<BUILD_INTERFACE:${spdlog_SOURCE_DIR}/include>")
 message(STATUS "PulseGate dependency: spdlog 1.16.0 (${PULSEGATE_SPDLOG_REVISION})")
 
+# Keep prometheus-cpp's generic option names local to the dependency.
+function(pulsegate_add_prometheus)
+  set(BUILD_SHARED_LIBS OFF)
+  set(ENABLE_PULL OFF)
+  set(ENABLE_PUSH OFF)
+  set(ENABLE_COMPRESSION OFF)
+  set(ENABLE_TESTING OFF)
+  set(GENERATE_PKGCONFIG OFF)
+  set(PULSEGATE_PROMETHEUS_REVISION "e5fada43131d251e9c4786b04263ce98b6767ba5")
+  FetchContent_Declare(
+    prometheus_cpp
+    URL https://codeload.github.com/jupp0r/prometheus-cpp/tar.gz/${PULSEGATE_PROMETHEUS_REVISION}
+    URL_HASH SHA256=6a55f336786fb0b4d162532e028fcc15e37f44bd1e145d0c749e1cde8ef7015f
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  )
+  FetchContent_MakeAvailable(prometheus_cpp)
+  target_link_libraries(core PRIVATE "$<BUILD_INTERFACE:PulseGate::sanitizers>")
+  set_property(TARGET core APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+    "$<BUILD_INTERFACE:${prometheus_cpp_SOURCE_DIR}/core/include>"
+    "$<BUILD_INTERFACE:${prometheus_cpp_BINARY_DIR}/core/include>")
+  message(STATUS "PulseGate dependency: prometheus-cpp 1.3.0 (${PULSEGATE_PROMETHEUS_REVISION})")
+endfunction()
+pulsegate_add_prometheus()
+
 if(PULSEGATE_BUILD_TESTS)
   # Always fetch this hash-verified archive. A system GTest may be convenient,
   # but silently selecting it would make test behavior vary across developers.

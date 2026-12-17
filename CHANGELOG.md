@@ -14,6 +14,8 @@
 
 ### Changed
 
+- P4 使用 prometheus-cpp core 输出 `/metrics`。修正等待人数和 TCP 建连耗时，增加连接池排队与代理总耗时直方图。限流指标按决策累计。标签顺序可能变化，详见[迁移说明](docs/metrics.md)。
+
 - P3 统一普通代理与 HEAD 的响应路径，按窗口消费正文。HEAD、204、304 不再写出分块结束帧。新增下游写入期限 `downstream_write_timeout_ms`（默认 5000 毫秒）以及当前和峰值正文帧字节指标，详见 [代理说明](README.md)。
 - P2 统一 YAML 配置入口，同步服务器和静态组件改为可选示例。升级前请按[迁移说明](docs/config-migration.md)检查旧参数与配置。
 
