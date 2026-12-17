@@ -108,4 +108,6 @@ target_link_libraries(
     PulseGate::core
     PulseGate::net
     yaml-cpp
+  PRIVATE
+    spdlog::spdlog
 )

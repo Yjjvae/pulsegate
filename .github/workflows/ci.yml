@@ -196,6 +196,8 @@ jobs:
             fi
             sleep 1
           done
+          docker compose exec -T gateway test -s /usr/share/doc/pulsegate/spdlog.LICENSE
+          docker compose exec -T gateway test -s /usr/share/doc/pulsegate/fmt.LICENSE
           docker compose exec -T gateway pulsegate --check-config /etc/pulsegate/config.yaml
           curl --fail --silent --show-error http://127.0.0.1:8080/api/first
           curl --fail --silent --show-error http://127.0.0.1:8080/api/second

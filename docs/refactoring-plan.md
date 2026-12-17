@@ -108,7 +108,7 @@ YAML → 校验 → 运行时配置快照 ← [可选 gRPC 配置流]
 
 ## P4　替换通用组件，保留业务语义
 
-- [ ] **PR 09，spdlog** 先用 tests/unit/observability_test.cpp 锁定日志格式、请求 ID、脱敏、队列满、级别热更新和退出刷新。保留 AccessLog 及薄封装，验证所选版本是否支持现有满队列丢新和丢弃计数语义。无法满足时保留现有实现，禁止阻塞 I/O worker。通过对照后删除自研队列和日志线程。
+- [x] **PR 09，spdlog** 保留 AsyncLogger 接口，使用独立线程池，队满丢新并按请求计数。已验证字段、脱敏、热更新、慢输出和退出刷新。见[性能对照](benchmarks/p4-logging.md)及[面试复盘](interview-fixes.md#pr-09)。
 - [ ] **PR 10，prometheus-cpp** 保留现有 /metrics 路由，使用库的注册表和文本序列化，统一收口 Router 的限流指标。保留低基数标签和桶边界，接入实际排队增减，区分排队、TCP 建连、代理总耗时。仅新建连接记建连时间。修正语义变化的旧指标时给出新旧映射。
 - [ ] 每个依赖独立更新 cmake/Dependencies.cmake、目标链接、docs/dependencies.md、Docker 构建和运行库、CI。固定版本和来源，核对许可证。比较依赖引入前后的构建时间、镜像体积、成功吞吐和 P99。
 

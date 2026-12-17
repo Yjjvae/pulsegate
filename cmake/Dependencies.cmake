@@ -53,6 +53,26 @@ message(
   "PulseGate dependency: yaml-cpp ${PULSEGATE_YAML_CPP_VERSION} (${PULSEGATE_YAML_CPP_REVISION})"
 )
 
+# Private async access logger with discard_new and per-pool discard counters.
+set(PULSEGATE_SPDLOG_REVISION "486b55554f11c9cccc913e11a87085b2a91f706f")
+set(PULSEGATE_SPDLOG_SHA256 "d2fef585c9879dd239dc498e2e8a1e22982b3ed67b2d14e78622b7ef25bdfdfa")
+set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(SPDLOG_DISABLE_DEFAULT_LOGGER ON CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  spdlog
+  URL https://codeload.github.com/gabime/spdlog/tar.gz/${PULSEGATE_SPDLOG_REVISION}
+  URL_HASH SHA256=${PULSEGATE_SPDLOG_SHA256}
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(spdlog)
+target_link_libraries(spdlog PRIVATE PulseGate::sanitizers)
+set_property(TARGET spdlog APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+  "$<BUILD_INTERFACE:${spdlog_SOURCE_DIR}/include>")
+message(STATUS "PulseGate dependency: spdlog 1.16.0 (${PULSEGATE_SPDLOG_REVISION})")
+
 if(PULSEGATE_BUILD_TESTS)
   # Always fetch this hash-verified archive. A system GTest may be convenient,
   # but silently selecting it would make test behavior vary across developers.

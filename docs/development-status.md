@@ -1,8 +1,8 @@
 # PulseGate 开发交接
 
-[面试故障复盘](interview-fixes.md)保留了 P1 至 P3 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
+[面试故障复盘](interview-fixes.md)保留了 P1 至 P4 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**2026-12-16 · P0 至 P3 已合入 main，PR 08A、08B 已在本地验证。** 下一步是 P4 的 PR 09，先锁定日志行为再评估 spdlog。PR 08A、08B 各自保留独立本地提交，等 PR 09 完成后再分别提审。PR 01 至 08B 是[重构计划](refactoring-plan.md)中的任务编号。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+**2026-12-16 · P0 至 P3 已合入 main，PR 08A、08B 和 P4 的 PR 09 已在本地验证。** 三项变更按 [08A（#44）](https://github.com/Yjjvae/pulsegate/pull/44) → [08B（#45）](https://github.com/Yjjvae/pulsegate/pull/45) → 09 依次依赖，前置分支合并后需核对下一个草稿的目标、差异和 CI。下一步是 PR 10。这里的 PR 编号来自[重构计划](refactoring-plan.md)。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
 
 保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
@@ -124,7 +124,13 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 
 - 基于 PR 08A 的 `c9cffc1`。原版本在首批五项测试中有四项失败。补上 GET、HEAD 发头前的一次切换，独立结算两端状态，共享总期限及全局准入。没有备用端点时保留首次传输错误。
 - Debug、ASan/UBSan、TSan 各 149/149。七项切换测试在 Debug 下各重复 20 次通过。复测用 `ctest --preset debug -R Failover --repeat until-fail:20 --output-on-failure --no-tests=error`。并发测试先等访问日志再核对指标。
-- 本地 Docker 停 A 后，普通场景 15 次、慢 DNS 场景 19 次均由 B 返回完整 200。调整 Compose 冒烟，在停机中、停止后立即、等待健康检查后检查状态及完整正文。本地执行的 56 次业务请求均为完整 200，尚未运行远程 CI 或 ECS。见[复盘](interview-fixes.md#pr-08b)。
+- 本地 Docker 停 A 后，普通场景 15 次、慢 DNS 场景 19 次均由 B 返回完整 200。调整 Compose 冒烟，在停机中、停止后立即、等待健康检查后检查状态及完整正文。本地执行的 56 次业务请求均为完整 200，该轮验证仅在本地执行。见[复盘](interview-fixes.md#pr-08b)。
+
+## P4 · PR 09 访问日志（2026-12-16 本地验证）
+
+- 以 PR 08B 的 `b04b6be` 为起点。先补三项测试，旧版五项日志测试中两项失败。直接调用会保留查询参数，热更新还会改变排队记录的格式。现在按提交时配置过滤和格式化，spdlog 独立线程池负责排队和写出。队满丢新，保留每次提交的返回值和现有指标。
+- Debug、ASan/UBSan、TSan 各 152/152。用 `ctest --preset debug -R 'AsyncLoggerTest|ConfigCliTest' --repeat until-fail:20 --output-on-failure --no-tests=error` 复测 120/120。Go 工具单测通过。Release 复跑六组代理诊断，本地 Compose 停 A 的 56 次业务请求均返回完整 200，已清理演练容器和网络。
+- 见[访问日志性能对照](benchmarks/p4-logging.md)及[慢输出复盘](interview-fixes.md#pr-09)。下一步 PR 10 单独迁移指标，先锁定标签、直方图桶和连接池等待语义，再引入 prometheus-cpp。P4 完整基线留到两项变更都完成后复测。
 
 ## 合并验证与远端配合
 

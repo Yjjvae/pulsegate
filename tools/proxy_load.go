@@ -26,6 +26,7 @@ import (
 )
 
 var (
+	logLevel = flag.String("log-level", "critical", "gateway access logging: info or critical")
 	mode     = flag.String("mode", "reuse", "direct, close, reuse, slow-upstream, slow-reader")
 	size     = flag.Int("bytes", 4096, "response bytes")
 	clients  = flag.Int("clients", 100, "concurrent clients")
@@ -93,9 +94,9 @@ upstreams:
     endpoints: ["%s"]
     max_connections_per_endpoint: %d
 logging:
-  level: critical
+  level: %s
   format: json
-`, port, *workers, endpoint, *clients)
+`, port, *workers, endpoint, *clients, *logLevel)
 	path := fmt.Sprintf("%s-%d-%d.yaml", *mode, *size, *trial)
 	check(os.WriteFile(path, []byte(config), 0600))
 	cmd := exec.Command(*binary, "--config", path)
@@ -262,6 +263,9 @@ func bodyFramePeak(base string) any {
 
 func main() {
 	flag.Parse()
+	if *logLevel != "critical" && *logLevel != "info" {
+		panic("invalid gateway log level")
+	}
 	switch *mode {
 	case "direct", "close", "reuse", "slow-upstream", "slow-reader":
 	default:
@@ -313,6 +317,7 @@ func main() {
 		"p50_us": pct(total.latency, .50), "p99_us": pct(total.latency, .99), "ttfb_p50_us": pct(total.ttfb, .50), "ttfb_p99_us": pct(total.ttfb, .99),
 		"new_connections": opens.Load() - initial, "upstream_requests": requests.Load() - base,
 		"peak_body_frame_bytes": peak,
+		"log_level":             *logLevel,
 		"resource_scope":        scope, "peak_rss_kib": rss, "cpu_percent": 100 * float64(end-ticks) / float64(*hz) / elapsed,
 	}))
 }
