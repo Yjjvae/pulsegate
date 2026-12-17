@@ -84,6 +84,7 @@ target_sources(
     http/config.cpp
     http/health_checker.cpp
     http/http_parser.cpp
+    http/metrics.cpp
     http/observability.cpp
     http/http_request.cpp
     http/http_response.cpp
@@ -110,4 +111,5 @@ target_link_libraries(
     yaml-cpp
   PRIVATE
     spdlog::spdlog
+    prometheus-cpp::core
 )

@@ -2,7 +2,7 @@
 
 [面试故障复盘](interview-fixes.md)保留了 P1 至 P4 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**2026-12-16 · P0 至 P3 已合入 main，PR 08A、08B 和 P4 的 PR 09 已在本地验证。** 三项变更按 [08A（#44）](https://github.com/Yjjvae/pulsegate/pull/44) → [08B（#45）](https://github.com/Yjjvae/pulsegate/pull/45) → 09 依次依赖，前置分支合并后需核对下一个草稿的目标、差异和 CI。下一步是 PR 10。这里的 PR 编号来自[重构计划](refactoring-plan.md)。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+**2026-12-17 · P0 至 P3 已合入 main，PR 08A、08B 和 P4 已提交草稿。** 依赖顺序为 [08A（#44）](https://github.com/Yjjvae/pulsegate/pull/44) → [08B（#45）](https://github.com/Yjjvae/pulsegate/pull/45) → [09（#46）](https://github.com/Yjjvae/pulsegate/pull/46) → [10（#47）](https://github.com/Yjjvae/pulsegate/pull/47)。四个实现提交的 CI 已通过，PR 10 的[运行记录](https://github.com/Yjjvae/pulsegate/actions/runs/49970642065)对应 `9b35c95`，后续补充文档。前置分支合并后逐个核对下一个草稿的目标、差异和 CI。下一步先复核开日志的尾延迟与指标迁移，再决定是否启动可选的 P5。这里的 PR 编号来自[重构计划](refactoring-plan.md)。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
 
 保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
@@ -130,7 +130,13 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 
 - 以 PR 08B 的 `b04b6be` 为起点。先补三项测试，旧版五项日志测试中两项失败。直接调用会保留查询参数，热更新还会改变排队记录的格式。现在按提交时配置过滤和格式化，spdlog 独立线程池负责排队和写出。队满丢新，保留每次提交的返回值和现有指标。
 - Debug、ASan/UBSan、TSan 各 152/152。用 `ctest --preset debug -R 'AsyncLoggerTest|ConfigCliTest' --repeat until-fail:20 --output-on-failure --no-tests=error` 复测 120/120。Go 工具单测通过。Release 复跑六组代理诊断，本地 Compose 停 A 的 56 次业务请求均返回完整 200，已清理演练容器和网络。
-- 见[访问日志性能对照](benchmarks/p4-logging.md)及[慢输出复盘](interview-fixes.md#pr-09)。下一步 PR 10 单独迁移指标，先锁定标签、直方图桶和连接池等待语义，再引入 prometheus-cpp。P4 完整基线留到两项变更都完成后复测。
+- 见[访问日志性能对照](benchmarks/p4-logging.md)及[慢输出复盘](interview-fixes.md#pr-09)。开启日志的 4 KiB 复用对照中，四轮 P99 的均值增加约 8.19 ms。合并前仍建议在独立机器复核。
+
+## P4 · PR 10 代理指标（2026-12-17）
+
+- 基于 PR 09 的 `cc1cebc`，实现提交 `9b35c95`。先补的三个回环测试均在旧实现失败。现在计量真实入队、TCP 新建连接和整个代理调用。prometheus-cpp core 统一输出限流、就绪状态与原有指标。升级时按[迁移表](metrics.md)区分建连直方图的新旧数据。
+- Debug、ASan/UBSan、TSan 各 155/155。16 项定向测试各重复 10 次通过。单槽回环后端验证 16 次代理请求、15 次等待、一次业务建连，独立解析器并发抓取 60 次。Compose 停上游冒烟 56 次完整 200，A 和 B 各一次成功建连，等待人数归零。见[面试复盘](interview-fixes.md#pr-10)。
+- [P4 代理报告](benchmarks/p4-proxy-baseline.md)记录新旧版本构建、镜像、交替对照和完整基线。24 轮代理获得 393,423 个完整 200。1 MiB 复用吞吐低于 P3 历史记录，同机交替运行原版 P3 与 P4 分别为 103.74 和 104.49 请求/秒。没有改动远程部署。
 
 ## 合并验证与远端配合
 

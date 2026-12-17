@@ -186,6 +186,7 @@ TEST(RouterTest, PreservesExceptionMappingForAnAllowedRateLimitedRoute) {
 
 TEST(RouterTest, AppliesAGlobalLimitBeforeRouteLookup) {
     Router router(RateLimitConfig{.requests_per_second = 1.0, .burst = 1.0, .per_client = false});
+    router.setObservability(std::make_shared<pulsegate::http::Observability>());
     const HttpRequest request{.method = HttpMethod::Get,
                               .target = "/not-configured",
                               .version_major = 1,
@@ -197,7 +198,8 @@ TEST(RouterTest, AppliesAGlobalLimitBeforeRouteLookup) {
     const auto rejected = invoke(router, request);
     EXPECT_EQ(rejected.status_code, 429);
     EXPECT_EQ(rejected.headers.get("retry-after"), "1");
-    EXPECT_NE(router.rateLimitMetrics().find("scope=\"global\",outcome=\"rejected\"} 1"),
+    EXPECT_NE(router.observability()->renderPrometheus().find(
+                  "pulsegate_rate_limit_requests_total{outcome=\"rejected\",scope=\"global\"} 1\n"),
               std::string::npos);
 }
 

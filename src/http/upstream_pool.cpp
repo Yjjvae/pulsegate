@@ -3,6 +3,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "pulsegate/http/observability.h"
+
 namespace pulsegate::http {
 
 UpstreamLease::UpstreamLease(UpstreamLease&& other) noexcept
@@ -159,6 +161,16 @@ void UpstreamPool::returnLease(UpstreamLease lease, std::optional<DiscardReason>
     });
 }
 
+void UpstreamPool::enqueue(std::shared_ptr<Waiter> waiter,
+                           std::shared_ptr<Observability> observability) {
+    waiters_.push_back(waiter);
+    waiter->observability = std::move(observability);
+    if (waiter->observability) {
+        waiter->queued_at = std::chrono::steady_clock::now();
+        waiter->observability->metrics().waiterStarted();
+    }
+}
+
 // Own the waiter across erase, including when the caller passed waiters_.front().
 void UpstreamPool::completeWaiter(std::shared_ptr<Waiter> waiter, net::ErrorCode error,
                                   UpstreamLease lease) {
@@ -166,6 +178,10 @@ void UpstreamPool::completeWaiter(std::shared_ptr<Waiter> waiter, net::ErrorCode
     waiter->done = true;
     waiter->timer->cancel();
     std::erase(waiters_, waiter);
+    if (waiter->observability) {
+        waiter->observability->metrics().waiterFinished(std::chrono::steady_clock::now() -
+                                                        waiter->queued_at);
+    }
     waiter->complete(error, std::move(lease));
 }
 

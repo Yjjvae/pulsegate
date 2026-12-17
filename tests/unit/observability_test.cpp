@@ -144,36 +144,87 @@ TEST(AsyncLoggerTest, OmitsCacheFromBothAccessLogFormats) {
     }
 }
 
+TEST(MetricsRegistryTest, PreservesInclusiveBucketsAndEscapesLabels) {
+    MetricsRegistry metrics;
+    for (int us : {1000, 5000, 25000, 100000, 1000000, 1000001}) {
+        metrics.recordProxy(std::chrono::microseconds(us));
+    }
+    metrics.recordHttp("GET", 200, "a\"b\\c\nd", {});
+    const auto text = metrics.renderPrometheus();
+    int cumulative = 0;
+    for (const auto* limit : {"0.001", "0.005", "0.025", "0.1", "1", "+Inf"}) {
+        EXPECT_NE(text.find(std::string("pulsegate_proxy_duration_seconds_bucket{le=\"") + limit +
+                            "\"} " + std::to_string(++cumulative) + "\n"),
+                  std::string::npos);
+    }
+    EXPECT_NE(text.find(R"(route="a\"b\\c\nd")"), std::string::npos);
+}
+
+TEST(MetricsRegistryTest, ConcurrentScrapesKeepOneCircuitStateActive) {
+    MetricsRegistry metrics;
+    metrics.setCircuitState("api", "closed");
+    std::latch start(2);
+    auto writer = std::async(std::launch::async, [&] {
+        start.arrive_and_wait();
+        for (int i = 0; i < 500; ++i) {
+            metrics.setCircuitState("api", i % 2 == 0 ? "closed" : "open");
+            metrics.recordHttp("GET", 200, "api", {});
+        }
+    });
+    start.arrive_and_wait();
+    for (int i = 0; i < 30; ++i) {
+        const auto text = metrics.renderPrometheus();
+        const bool open =
+            text.find("pulsegate_circuit_state{state=\"open\",upstream=\"api\"} 1\n") !=
+            std::string::npos;
+        const bool closed =
+            text.find("pulsegate_circuit_state{state=\"closed\",upstream=\"api\"} 1\n") !=
+            std::string::npos;
+        EXPECT_NE(open, closed);
+    }
+    writer.get();
+    EXPECT_NE(metrics.renderPrometheus().find("pulsegate_http_requests_total{method=\"GET\",route="
+                                              "\"api\",status_class=\"2xx\"} 500\n"),
+              std::string::npos);
+}
+
 TEST(MetricsRegistryTest, RendersLowCardinalityCountersHistogramsAndGauges) {
     MetricsRegistry metrics;
     metrics.connectionAccepted();
     metrics.recordHttp("GET", 200, "healthz", std::chrono::microseconds(800));
     metrics.recordHttp("GET", 404, "unmatched", std::chrono::milliseconds(2));
     metrics.connectionRejected("resource_limit");
-    metrics.recordUpstream("catalog", "success", std::chrono::milliseconds(4));
-    metrics.recordRateLimitRejection("api");
+    metrics.recordUpstream("catalog", "success");
+    metrics.recordConnect("catalog", "success", std::chrono::milliseconds(4));
+    metrics.recordRateLimit("route", "api", false, true);
     metrics.setCircuitState("catalog", "open");
     metrics.setRuntimeActiveCoroutines(3);
-    metrics.setUpstreamPoolWaiters(2);
     metrics.setOutputBufferBytes(128);
     metrics.recordLogDrop();
 
     const auto rendered = metrics.renderPrometheus();
-    EXPECT_NE(rendered.find("pulsegate_http_requests_total{method=\"GET\",status_class=\"2xx\","
-                            "route=\"healthz\"} 1"),
+    EXPECT_NE(rendered.find("pulsegate_http_requests_total{method=\"GET\",route=\"healthz\",status_"
+                            "class=\"2xx\"} 1"),
               std::string::npos);
-    EXPECT_NE(rendered.find("pulsegate_http_request_duration_seconds_bucket{method=\"GET\",status_"
-                            "class=\"2xx\",route=\"healthz\",le=\"0.001\"} 1"),
+    EXPECT_NE(rendered.find("pulsegate_http_request_duration_seconds_bucket{method=\"GET\",route="
+                            "\"healthz\",status_class=\"2xx\",le=\"0.001\"} 1"),
               std::string::npos);
     EXPECT_NE(rendered.find("pulsegate_rejected_connections_total{reason=\"resource_limit\"} 1"),
               std::string::npos);
     EXPECT_NE(rendered.find(
-                  "pulsegate_upstream_requests_total{upstream=\"catalog\",result=\"success\"} 1"),
+                  "pulsegate_upstream_requests_total{result=\"success\",upstream=\"catalog\"} 1"),
               std::string::npos);
     EXPECT_EQ(rendered.find("pulsegate_cache_"), std::string::npos);
     EXPECT_NE(rendered.find("pulsegate_rate_limit_rejections_total{route=\"api\"} 1"),
               std::string::npos);
-    EXPECT_NE(rendered.find("pulsegate_circuit_state{upstream=\"catalog\",state=\"open\"} 1"),
+    EXPECT_NE(rendered.find("pulsegate_circuit_state{state=\"open\",upstream=\"catalog\"} 1"),
+              std::string::npos);
+    EXPECT_NE(
+        rendered.find(
+            "pulsegate_rate_limit_requests_total{outcome=\"key_capacity\",scope=\"route\"} 1\n"),
+        std::string::npos);
+    EXPECT_NE(rendered.find(
+                  "pulsegate_rate_limit_requests_total{outcome=\"rejected\",scope=\"route\"} 1\n"),
               std::string::npos);
     EXPECT_NE(rendered.find("pulsegate_active_connections 1"), std::string::npos);
     EXPECT_NE(rendered.find("pulsegate_logs_dropped_total 1"), std::string::npos);

@@ -40,6 +40,7 @@ RUN apt-get update \
 COPY --from=build /src/build/release/app/pulsegate /usr/local/bin/pulsegate
 COPY --from=build /src/build/release/_deps/spdlog-src/LICENSE /usr/share/doc/pulsegate/spdlog.LICENSE
 COPY --from=build /src/build/release/_deps/spdlog-src/include/spdlog/fmt/bundled/fmt.license.rst /usr/share/doc/pulsegate/fmt.LICENSE
+COPY --from=build /src/build/release/_deps/prometheus_cpp-src/LICENSE /usr/share/doc/pulsegate/prometheus-cpp.LICENSE
 COPY config/pulsegate.docker.yaml /etc/pulsegate/config.yaml
 
 USER 10001:10001
