@@ -9,7 +9,6 @@ UpstreamConnection::UpstreamConnection(net::asio::any_io_executor executor,
                                        UpstreamEndpoint endpoint)
     : endpoint_(std::move(endpoint)),
       strand_(net::asio::make_strand(std::move(executor))),
-      resolver_(strand_),
       socket_(strand_) {}
 
 const UpstreamEndpoint& UpstreamConnection::endpoint() const noexcept {
@@ -18,10 +17,6 @@ const UpstreamEndpoint& UpstreamConnection::endpoint() const noexcept {
 
 net::asio::any_io_executor UpstreamConnection::executor() const noexcept {
     return strand_;
-}
-
-net::tcp::resolver& UpstreamConnection::resolver() noexcept {
-    return resolver_;
 }
 
 net::tcp::socket& UpstreamConnection::socket() noexcept {
@@ -38,7 +33,6 @@ void UpstreamConnection::cancelAndClose() {
 }
 
 void UpstreamConnection::cancelAndCloseInStrand() {
-    resolver_.cancel();
     net::ErrorCode ignored;
     socket_.cancel(ignored);
     socket_.close(ignored);

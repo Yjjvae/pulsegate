@@ -16,6 +16,7 @@
 #include "pulsegate/http/upstream_health.h"
 #include "pulsegate/http/upstream_pool.h"
 #include "pulsegate/net/deadline.h"
+#include "pulsegate/net/resolve_operation.h"
 
 namespace pulsegate::http {
 
@@ -130,6 +131,7 @@ class ProxySession : public std::enable_shared_from_this<ProxySession> {
     bool writing_{false};
     net::Buffer input_;
     HttpResponseParser parser_;
+    std::shared_ptr<net::ResolveOperation> lookup_;
     net::tcp::resolver::results_type resolved_;
     ProxyState state_{ProxyState::Created};
     ProxyStopReason stop_reason_{ProxyStopReason::None};
