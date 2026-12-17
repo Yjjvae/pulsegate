@@ -109,8 +109,8 @@ YAML → 校验 → 运行时配置快照 ← [可选 gRPC 配置流]
 ## P4　替换通用组件，保留业务语义
 
 - [x] **PR 09，spdlog** 保留 AsyncLogger 接口，使用独立线程池，队满丢新并按请求计数。已验证字段、脱敏、热更新、慢输出和退出刷新。见[性能对照](benchmarks/p4-logging.md)及[面试复盘](interview-fixes.md#pr-09)。
-- [ ] **PR 10，prometheus-cpp** 保留现有 /metrics 路由，使用库的注册表和文本序列化，统一收口 Router 的限流指标。保留低基数标签和桶边界，接入实际排队增减，区分排队、TCP 建连、代理总耗时。仅新建连接记建连时间。修正语义变化的旧指标时给出新旧映射。
-- [ ] 每个依赖独立更新 cmake/Dependencies.cmake、目标链接、docs/dependencies.md、Docker 构建和运行库、CI。固定版本和来源，核对许可证。比较依赖引入前后的构建时间、镜像体积、成功吞吐和 P99。
+- [x] **PR 10，prometheus-cpp** 保留现有 /metrics 路由，使用库的注册表和文本序列化，统一收口 Router 的限流指标。保留低基数标签和桶边界，接入实际排队增减，区分排队、TCP 建连、代理总耗时。仅新建连接记建连时间。见[指标映射](metrics.md)和[验证记录](benchmarks/p4-proxy-baseline.md)。
+- [x] 每个依赖独立更新 cmake/Dependencies.cmake、目标链接、docs/dependencies.md、Docker 构建和运行库、CI。固定版本和来源，核对许可证。比较依赖引入前后的构建时间、镜像体积、成功吞吐和 P99。
 
 验收时模拟慢日志输出、并发抓取、排队超时和优雅停机。队列与 gauge 能回落，日志与客户端状态一致。两次替换可分别撤回，不保留两套长期运行的后端。如果新增依赖收益有限，P5 仅依赖稳定的观测接口。
 
