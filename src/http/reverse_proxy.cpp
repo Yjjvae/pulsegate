@@ -131,6 +131,12 @@ std::string_view outcomeName(ProxyError error) {
     return "failure";
 }
 
+bool retryable(ProxyError error) {
+    return error == ProxyError::DnsFailure || error == ProxyError::ConnectFailure ||
+           error == ProxyError::ConnectTimeout || error == ProxyError::ResponseTimeout ||
+           error == ProxyError::UpstreamTruncated;
+}
+
 HttpResponse rejection(RequestContext& context, ProxyError error) {
     context.proxy_outcome = outcomeName(error);
     if (context.observability)
@@ -251,6 +257,13 @@ ProxySession::ProxySession(net::asio::any_io_executor executor, UpstreamEndpoint
 }
 
 net::Awaitable<ProxyResult> ProxySession::forward(RequestContext& context, HttpRequest request) {
+    co_return co_await forwardUntil(context, request,
+                                    std::chrono::steady_clock::now() + limits_.total_timeout);
+}
+
+net::Awaitable<ProxyResult> ProxySession::forwardUntil(
+    RequestContext& context, const HttpRequest& request,
+    std::chrono::steady_clock::time_point deadline) {
     [[maybe_unused]] const auto self = shared_from_this();
     const auto connection = request.headers.get("connection");
     if (request.headers.contains("upgrade") ||
@@ -262,7 +275,13 @@ net::Awaitable<ProxyResult> ProxySession::forward(RequestContext& context, HttpR
         co_return ProxyResult{
             .error = ProxyError::LocalFailure, .response = {}, .upstream = upstream_};
     }
-    total_deadline_->arm(limits_.total_timeout, [weak = weak_from_this()] {
+    const auto now = std::chrono::steady_clock::now();
+    if (stop_reason_ != ProxyStopReason::None)
+        co_return ProxyResult{.error = errorForStopReason(), .response = {}, .upstream = upstream_};
+    if (now >= deadline)
+        co_return ProxyResult{
+            .error = ProxyError::ResponseTimeout, .response = {}, .upstream = upstream_};
+    total_deadline_->arm(deadline - now, [weak = weak_from_this()] {
         if (auto locked = weak.lock()) locked->cancelInExecutor(ProxyStopReason::TotalTimeout);
     });
     const auto cleanup = runtime::makeScopeExit([this] { disarmTimers(); });
@@ -511,6 +530,7 @@ ReverseProxy::ReverseProxy(std::vector<UpstreamEndpoint> upstreams, ProxyLimits 
 std::shared_ptr<UpstreamPool> ReverseProxy::State::poolFor(std::size_t index,
                                                            net::asio::any_io_executor executor) {
     std::scoped_lock lock(pools_mutex);
+    if (stopping) return {};
     if (pools.empty()) pools.resize(upstreams.size());
     if (!pools[index]) {
         pools[index] = std::make_shared<UpstreamPool>(std::move(executor), upstreams[index],
@@ -527,6 +547,7 @@ void ReverseProxy::stop() const {
     std::vector<std::shared_ptr<UpstreamPool>> pools;
     {
         std::scoped_lock lock(state_->pools_mutex);
+        state_->stopping = true;
         pools = state_->pools;
     }
     for (const auto& pool : pools)
@@ -553,30 +574,41 @@ net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
         }
     } release{state_->in_flight};
 
-    std::optional<std::size_t> index;
-    std::optional<std::uint64_t> generation;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + state_->limits.total_timeout;
+    const auto size = state_->upstreams.size();
+    const auto start = state_->next.fetch_add(1, std::memory_order_relaxed) % size;
+    const bool safe = request.method == HttpMethod::Get || request.method == HttpMethod::Head;
+    std::optional<ProxyResult> result;
     bool circuit_rejected = false;
-    std::chrono::steady_clock::time_point earliest_retry{};
-    for (std::size_t attempt = 0; attempt < state_->upstreams.size(); ++attempt) {
-        const auto candidate =
-            state_->next.fetch_add(1, std::memory_order_relaxed) % state_->upstreams.size();
-        const auto& endpoint = state_->upstreams[candidate];
+    Clock::time_point earliest_retry{};
+    // Reserve one round-robin position per client request. Concurrent requests
+    // cannot change our traversal or send a retry back to the first endpoint.
+    for (std::size_t offset = 0; offset < size; ++offset) {
+        const auto index = (start + offset) % size;
+        const auto& endpoint = state_->upstreams[index];
+        if (result && result->upstream.host == endpoint.host &&
+            result->upstream.service == endpoint.service)
+            continue;
         if (!state_->health->isHealthy(endpoint.host + ":" + endpoint.service)) continue;
-        generation = state_->circuits[candidate]->admit();
-        if (generation) {
-            index = candidate;
-            break;
-        }
-        const auto circuit = state_->circuits[candidate]->snapshot();
-        circuit_rejected = true;
-        if (circuit.state != CircuitState::Closed) {
-            if (earliest_retry == std::chrono::steady_clock::time_point{} ||
-                circuit.retry_at < earliest_retry) {
+        if (Clock::now() >= deadline) co_return rejection(context, ProxyError::ResponseTimeout);
+        const auto generation = state_->circuits[index]->admit();
+        if (!generation) {
+            const auto circuit = state_->circuits[index]->snapshot();
+            circuit_rejected = true;
+            if (circuit.state != CircuitState::Closed &&
+                (earliest_retry == Clock::time_point{} || circuit.retry_at < earliest_retry))
                 earliest_retry = circuit.retry_at;
-            }
+            continue;
         }
+        const bool can_retry = safe && !result && offset + 1 < size;
+        result = co_await tryEndpoint(context, request, index, *generation, deadline);
+        if (!can_retry || result->response.already_written || !retryable(result->error) ||
+            Clock::now() >= deadline)
+            break;
     }
-    if (!index) {
+    // If every backup is unavailable, preserve the original transport error.
+    if (!result) {
         if (circuit_rejected) {
             auto response = rejection(context, ProxyError::CircuitOpen);
             const auto now = std::chrono::steady_clock::now();
@@ -591,34 +623,43 @@ net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
         }
         co_return rejection(context, ProxyError::NoHealthyUpstream);
     }
-    const auto& endpoint = state_->upstreams[*index];
-    const auto& breaker = state_->circuits[*index];
-    // Every admission has one settlement, including exceptions and pool rejection.
+    co_return std::move(result->response);
+}
+
+net::Awaitable<ProxyResult> ReverseProxy::tryEndpoint(
+    RequestContext& context, const HttpRequest& request, std::size_t index,
+    std::uint64_t generation, std::chrono::steady_clock::time_point deadline) const {
+    const auto& endpoint = state_->upstreams[index];
+    const auto& breaker = state_->circuits[index];
     auto outcome = CircuitBreaker::Outcome::Neutral;
+    bool settled = false;
     const auto release_probe = runtime::makeScopeExit([&] {
-        if (generation) breaker->settle(*generation, CircuitBreaker::Outcome::Neutral);
+        if (!settled) breaker->settle(generation, CircuitBreaker::Outcome::Neutral);
     });
     context.upstream = endpoint.host + ":" + endpoint.service;
-    const auto pool = state_->poolFor(*index, context.executor);
+    const auto pool = state_->poolFor(index, context.executor);
     const auto upstream_started = std::chrono::steady_clock::now();
     net::ErrorCode acquire_error;
-    auto lease =
-        co_await pool->asyncAcquire(net::asio::redirect_error(net::use_awaitable, acquire_error));
-    if (acquire_error || !lease.valid()) {
-        auto response = rejection(context, ProxyError::Overloaded);
-        response.headers.add("Retry-After",
-                             std::to_string(state_->limits.overload_retry_after.count()));
-        co_return response;
+    UpstreamLease lease;
+    if (pool)
+        lease = co_await pool->asyncAcquireUntil(
+            deadline, net::asio::redirect_error(net::use_awaitable, acquire_error));
+    const bool expired = std::chrono::steady_clock::now() >= deadline;
+    if (expired || acquire_error || !lease.valid()) {
+        if (lease.valid()) pool->discard(std::move(lease), DiscardReason::Timeout);
+        const auto error = expired ? ProxyError::ResponseTimeout : ProxyError::Overloaded;
+        auto response = rejection(context, error);
+        if (!expired)
+            response.headers.add("Retry-After",
+                                 std::to_string(state_->limits.overload_retry_after.count()));
+        co_return ProxyResult{
+            .error = error, .response = std::move(response), .upstream = endpoint};
     }
-    auto session = std::make_shared<ProxySession>(context.executor, state_->upstreams[*index],
-                                                  state_->limits, std::move(lease));
-    if (context.set_current_proxy) {
-        context.set_current_proxy(session);
-    }
-    auto result = co_await session->forward(context, std::move(request));
-    if (context.set_current_proxy) {
-        context.set_current_proxy({});
-    }
+    auto session = std::make_shared<ProxySession>(context.executor, endpoint, state_->limits,
+                                                  std::move(lease));
+    if (context.set_current_proxy) context.set_current_proxy(session);
+    auto result = co_await session->forwardUntil(context, request, deadline);
+    if (context.set_current_proxy) context.set_current_proxy({});
     auto returned_lease = session->takeLease();
     if (returned_lease.valid()) {
         if (result.error == ProxyError::None && result.reusable) {
@@ -646,8 +687,8 @@ net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
         else
             state_->health->recordSuccess(context.upstream);
     }
-    breaker->settle(*generation, outcome);
-    generation.reset();
+    breaker->settle(generation, outcome);
+    settled = true;
     if (context.observability) {
         const auto state = breaker->state();
         context.observability->metrics().setCircuitState(
@@ -659,10 +700,11 @@ net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
             std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
                                                                   upstream_started));
     }
-    if (result.response.already_written) result.response.status_code = result.sent_status;
-    if (result.response.already_written || result.error == ProxyError::None)
-        co_return std::move(result.response);
-    co_return makeProxyErrorResponse(result.error);
+    if (result.response.already_written)
+        result.response.status_code = result.sent_status;
+    else if (result.error != ProxyError::None)
+        result.response = makeProxyErrorResponse(result.error);
+    co_return result;
 }
 
 }  // namespace pulsegate::http

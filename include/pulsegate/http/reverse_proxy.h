@@ -110,6 +110,10 @@ class ProxySession : public std::enable_shared_from_this<ProxySession> {
     [[nodiscard]] ProxyStopReason stopReason() const noexcept;
 
    private:
+    friend class ReverseProxy;
+    // The outer transaction owns the request until both attempts have finished.
+    net::Awaitable<ProxyResult> forwardUntil(RequestContext& context, const HttpRequest& request,
+                                             std::chrono::steady_clock::time_point deadline);
     net::Awaitable<bool> resolve();
     net::Awaitable<bool> connect();
     net::Awaitable<bool> sendRequest(const std::string& bytes);
@@ -147,6 +151,9 @@ class ReverseProxy {
     void stop() const;
 
    private:
+    net::Awaitable<ProxyResult> tryEndpoint(RequestContext& context, const HttpRequest& request,
+                                            std::size_t index, std::uint64_t generation,
+                                            std::chrono::steady_clock::time_point deadline) const;
     struct State {
         State(std::vector<UpstreamEndpoint> values, ProxyLimits configured_limits)
             : upstreams(std::move(values)), limits(std::move(configured_limits)) {}
@@ -157,6 +164,7 @@ class ReverseProxy {
         [[nodiscard]] std::shared_ptr<UpstreamPool> poolFor(std::size_t index,
                                                             net::asio::any_io_executor executor);
         mutable std::mutex pools_mutex;
+        bool stopping{false};
         std::vector<std::shared_ptr<UpstreamPool>> pools;
         std::atomic<std::size_t> next{0};
         std::atomic<std::size_t> in_flight{0};

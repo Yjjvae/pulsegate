@@ -282,6 +282,13 @@ net::Awaitable<void> HttpSession::run() {
             .set_current_proxy =
                 [weak = weak_from_this()](std::weak_ptr<ProxySession> proxy) {
                     if (auto session = weak.lock()) {
+                        // A pool wait may have outlived the downstream drain deadline.
+                        if (session->state_ == SessionState::Closing ||
+                            session->state_ == SessionState::Closed) {
+                            if (auto active = proxy.lock())
+                                active->cancel(ProxyStopReason::ServerShutdown);
+                            return;
+                        }
                         session->current_proxy_ = std::move(proxy);
                     }
                 },
