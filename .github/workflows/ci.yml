@@ -13,11 +13,34 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A docs-only push must not cancel a previous main build.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Check changed files
+    runs-on: ubuntu-24.04
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test change classification
+        run: bash .github/scripts/test-ci-scope.sh
+      - name: Classify changes and check documentation whitespace
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: bash .github/scripts/ci-scope.sh >> "$GITHUB_OUTPUT"
+
   build-and-test:
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     name: ${{ matrix.compiler }} debug
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -70,6 +93,8 @@ jobs:
         run: ctest --test-dir build/ci-${{ matrix.compiler }} --output-on-failure
 
   asan-ubsan:
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     name: ASan and UBSan
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -141,6 +166,8 @@ jobs:
         run: ctest --test-dir build/ci-tsan --output-on-failure
 
   quality:
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     name: Formatting and static analysis
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -176,6 +203,8 @@ jobs:
             xargs -0 -r -n 1 -P 2 clang-tidy -p build/ci-clang-tidy --quiet
 
   docker-compose:
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     name: Docker Compose smoke test
     runs-on: ubuntu-24.04
     timeout-minutes: 25
