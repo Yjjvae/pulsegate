@@ -1,6 +1,7 @@
 #include "pulsegate/http/router.h"
 
 #include <algorithm>
+#include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
@@ -10,6 +11,8 @@
 #include <string>
 #include <utility>
 #include <variant>
+
+#include "pulsegate/runtime/scope_exit.h"
 
 namespace pulsegate::http {
 namespace {
@@ -36,27 +39,37 @@ std::string methodName(HttpMethod method) {
 
 // Convert provider errors into a completed result so operator|| cancels the
 // timer immediately. It otherwise waits for the first successful operation.
-net::Awaitable<std::optional<RateLimitDecision>> checkShared(const Route& route) {
+net::Awaitable<std::optional<RateLimitDecision>> checkShared(const Route& route, bool& busy) {
     try {
         co_return co_await route.shared_check(route.name, route.shared_rate_limit);
+    } catch (const SharedQuotaBusy&) {
+        busy = true;
+        co_return std::nullopt;
     } catch (const std::exception&) {
         co_return std::nullopt;
     }
 }
 
-net::Awaitable<std::optional<RateLimitDecision>> checkWithTimeout(const Route& route) {
+net::Awaitable<std::optional<RateLimitDecision>> checkWithTimeout(const Route& route,
+                                                                  MetricsRegistry* metrics) {
     using namespace net::asio::experimental::awaitable_operators;
     net::asio::steady_timer timer(co_await net::asio::this_coro::executor,
                                   route.shared_rate_limit.timeout);
-    auto result = co_await (checkShared(route) || timer.async_wait(net::use_awaitable));
+    bool busy = false;
+    auto result = co_await (checkShared(route, busy) || timer.async_wait(net::use_awaitable));
     const auto cancellation = co_await net::asio::this_coro::cancellation_state;
     if (cancellation.cancelled() != net::asio::cancellation_type::none) {
         throw boost::system::system_error(net::asio::error::operation_aborted);
     }
     if (result.index() != 0 || std::chrono::steady_clock::now() >= timer.expiry()) {
+        if (metrics) metrics->recordSharedLimit("timeout");
         co_return std::nullopt;
     }
-    co_return std::get<0>(result);
+    const auto decision = std::get<0>(result);
+    if (metrics)
+        metrics->recordSharedLimit(decision ? (decision->allowed ? "allowed" : "rejected")
+                                            : (busy ? "busy" : "error"));
+    co_return decision;
 }
 
 }  // namespace
@@ -180,11 +193,21 @@ net::Awaitable<HttpResponse> Router::handle(RequestContext& context, HttpRequest
             }
         }
         if (allowed && iterator->shared_rate_limit.enabled) {
-            decision = co_await checkWithTimeout(*iterator);
+            const auto obs = observability();
+            auto check = checkWithTimeout(*iterator, obs ? &obs->metrics() : nullptr);
+            if (context.quota_cancel.is_connected()) {
+                const auto clear = runtime::makeScopeExit([&] { context.quota_cancel.clear(); });
+                decision = co_await net::asio::co_spawn(
+                    context.executor, std::move(check),
+                    net::asio::bind_cancellation_slot(context.quota_cancel, net::use_awaitable));
+            } else {
+                decision = co_await std::move(check);
+            }
             // A local fallback has already paid for admission. Never charge twice.
             allowed =
                 decision ? decision->allowed
                          : iterator->shared_rate_limit.failure_policy == SharedFailurePolicy::Local;
+            if (!decision && allowed && obs) obs->metrics().recordSharedLimit("fallback");
         }
         if (!allowed) {
             response = decision ? makeRateLimited(*decision)

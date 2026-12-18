@@ -84,6 +84,12 @@ struct MetricsRegistry::Backend {
     Gauge& peak =
         gauge("pulsegate_proxy_body_frame_peak_bytes", "Peak pending proxy body frame bytes.")
             .Add({});
+    Series<Counter> shared{
+        counter("pulsegate_shared_limit_total", "Shared quota decisions and fallback events.")};
+    Gauge& pending = gauge("pulsegate_shared_limit_pending", "Outstanding Redis checks.").Add({});
+    Histogram& redis = histogram("pulsegate_shared_limit_duration_seconds",
+                                 "Redis quota check latency including transport.")
+                           .Add({}, buckets);
     Counter& drops =
         counter("pulsegate_logs_dropped_total", "Access logs dropped on full queue.").Add({});
     std::mutex frame_mutex;
@@ -183,6 +189,16 @@ void MetricsRegistry::addProxyBodyFrame(std::size_t bytes) noexcept {
 void MetricsRegistry::removeProxyBodyFrame(std::size_t bytes) noexcept {
     std::scoped_lock lock(backend_->frame_mutex);
     backend_->frames.Decrement(static_cast<double>(bytes));
+}
+void MetricsRegistry::recordSharedLimit(std::string_view outcome) {
+    backend_->shared.get({{"outcome", std::string(outcome)}}).Increment();
+}
+void MetricsRegistry::sharedStarted() noexcept {
+    backend_->pending.Increment();
+}
+void MetricsRegistry::sharedFinished(std::chrono::steady_clock::duration elapsed) noexcept {
+    backend_->pending.Decrement();
+    backend_->redis.Observe(seconds(elapsed));
 }
 void MetricsRegistry::recordLogDrop() noexcept {
     backend_->drops.Increment();

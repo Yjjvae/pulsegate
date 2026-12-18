@@ -42,3 +42,9 @@ histogram_quantile(0.99, sum by (upstream, le) (rate(pulsegate_upstream_connect_
 ```
 
 标签顺序由库决定，消费端按标签名匹配。upstream 使用配置中的端点或固定的 unavailable，route 使用路由名。请求 ID、查询参数、客户端地址和限流键不进入标签。并发抓取时各指标的更新时刻可以不同，核对最终计数前应等待请求完成。
+
+## 共享限流
+
+- `pulsegate_shared_limit_total{outcome}` 的 allowed、rejected、error、timeout、busy 分别记录放行、额度耗尽、依赖或协议错误、超时、挂起数已满。fallback 额外记录沿用本地限流的次数，与故障计数有重叠。统计总检查数应排除 fallback。外部取消不算配额决策。
+- `pulsegate_shared_limit_pending` 是当前进程内已取得槽位的检查数。连接和读取等待都占用槽位，取消完成后释放。
+- `pulsegate_shared_limit_duration_seconds` 从取得槽位到释放，含解析、连接、脚本和响应，含失败和取消，不含 busy。单看 Lua 在 Redis 内部的开销可用独立实验库的 `INFO commandstats` 对照 EVAL 调用次数和耗时。

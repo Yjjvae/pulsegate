@@ -1,0 +1,16 @@
+server: {listen_host: 0.0.0.0, listen_port: 8080, io_threads: 2}
+redis: {host: redis, port: 6379, key_prefix: "demo:quota:", max_pending: 64}
+routes:
+  - path_prefix: /plain/
+    upstream: demo
+  - path_prefix: /strict/
+    upstream: demo
+    shared_rate_limit: {enabled: true, requests_per_second: 2, burst: 4, timeout_ms: 100, failure_policy: reject}
+  - path_prefix: /local/
+    upstream: demo
+    rate_limit: {requests_per_second: 1000, burst: 100}
+    shared_rate_limit: {enabled: true, requests_per_second: 2, burst: 4, timeout_ms: 100, failure_policy: local}
+upstreams:
+  - name: demo
+    endpoints: ["upstream-a:9000"]
+logging: {level: warn}

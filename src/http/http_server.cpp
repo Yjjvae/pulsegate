@@ -306,8 +306,17 @@ net::Awaitable<void> HttpSession::run() {
                         session->socket_.cancel(ignored);
                     }
                 },
-            .observability = observability_};
-        auto response = co_await router_->handle(context, std::move(*request));
+            .observability = observability_,
+            .quota_cancel = quota_cancel_.slot()};
+        HttpResponse response;
+        try {
+            response = co_await router_->handle(context, std::move(*request));
+        } catch (const boost::system::system_error& error) {
+            if (error.code() == net::asio::error::operation_aborted &&
+                (state_ == SessionState::Closing || state_ == SessionState::Closed))
+                break;
+            throw;
+        }
         current_proxy_.reset();
         if (!response.already_written) {
             co_await writeResponse(response, head_request);
@@ -459,6 +468,7 @@ void HttpSession::closeInExecutor(StopReason reason) {
         stop_reason_ = reason;
     }
     deadline_->disarm();
+    quota_cancel_.emit(net::asio::cancellation_type::terminal);
     if (auto proxy = current_proxy_.lock()) {
         proxy->cancel(reason == StopReason::ServerShutdown ? ProxyStopReason::ServerShutdown
                                                            : ProxyStopReason::DownstreamClosed);

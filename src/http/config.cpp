@@ -151,6 +151,22 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
     }
     if (!root || !root.IsMap()) throw ConfigValidationError({{"config", "must be a mapping"}});
 
+    if (const auto node = root["redis"]) {
+        if (!node.IsMap()) {
+            errors.push_back({"redis", "must be a mapping"});
+        } else {
+            auto& redis = config.redis.emplace();
+            for (const auto& item : node) {
+                const auto key = item.first.Scalar();
+                if (key != "host" && key != "port" && key != "max_pending" && key != "key_prefix")
+                    errors.push_back({"redis." + key, "unknown Redis field"});
+            }
+            readScalar(node, "host", "redis.host", redis.host, errors);
+            readScalar(node, "port", "redis.port", redis.port, errors);
+            readScalar(node, "max_pending", "redis.max_pending", redis.max_pending, errors);
+            readScalar(node, "key_prefix", "redis.key_prefix", redis.key_prefix, errors);
+        }
+    }
     if (const auto server = root["server"]) {
         if (!server.IsMap()) {
             errors.push_back({"server", "must be a mapping"});
@@ -289,6 +305,15 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
     net::ErrorCode address_error;
     (void)net::asio::ip::make_address(config.server.listen_host, address_error);
     if (address_error) errors.push_back({"server.listen_host", "must be an IPv4 or IPv6 address"});
+    if (config.redis) {
+        const auto& redis = *config.redis;
+        if (redis.host.empty() || redis.host.find('\0') != std::string::npos)
+            errors.push_back({"redis.host", "expected a host name or IP address"});
+        if (redis.port == 0 || redis.port > 65535)
+            errors.push_back({"redis.port", "expected 1..65535"});
+        if (redis.key_prefix.empty()) errors.push_back({"redis.key_prefix", "must not be empty"});
+        positive("redis.max_pending", redis.max_pending);
+    }
     validateRateLimit(config.global_rate_limit, "global_rate_limit", errors);
     if (config.server.listen_port == 0 || config.server.listen_port > 65535) {
         errors.push_back({"server.listen_port", "must be between 1 and 65535"});
@@ -375,8 +400,17 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
         if (shared.timeout.count() <= 0 || shared.timeout > std::chrono::hours(24))
             errors.push_back({path + "timeout_ms", "must be between 1 and 86400000"});
         if (shared.enabled) {
+#ifdef PULSEGATE_ENABLE_REDIS
+            if (!config.redis) errors.push_back({path + "enabled", "requires redis.host"});
+            if (shared.burst > 1e9 || shared.requests_per_second > 1e9 ||
+                shared.burst / shared.requests_per_second > 31536000)
+                errors.push_back(
+                    {path + "burst",
+                     "rate and burst must not exceed 1e9, refill must take at most one year"});
+#else
             errors.push_back(
                 {path + "enabled", "shared rate limiting is unavailable in this build"});
+#endif
             if (shared.failure_policy == SharedFailurePolicy::Local && !route.rate_limit)
                 errors.push_back(
                     {path + "failure_policy", "local fallback requires route rate_limit"});
@@ -444,6 +478,7 @@ std::shared_ptr<const ConfigSnapshot> ConfigManager::snapshot() const noexcept {
 
 std::vector<std::string> ConfigManager::staticChanges(const Config& before, const Config& after) {
     std::vector<std::string> changes;
+    if (before.redis != after.redis) changes.push_back("redis");
     if (before.server.listen_host != after.server.listen_host)
         changes.push_back("server.listen_host");
     if (before.server.listen_port != after.server.listen_port)

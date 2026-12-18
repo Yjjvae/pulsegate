@@ -2,7 +2,7 @@
 
 [面试故障复盘](interview-fixes.md)保留了 P1 至 P5 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**P0 至 P4 已合入 main，P5 从 PR 11 开始。** [08A（#44）](https://github.com/Yjjvae/pulsegate/pull/44)、[08B（#45）](https://github.com/Yjjvae/pulsegate/pull/45)、[09（#46）](https://github.com/Yjjvae/pulsegate/pull/46)、[10（#47）](https://github.com/Yjjvae/pulsegate/pull/47) 已依次合并，[主线 CI](https://github.com/Yjjvae/pulsegate/actions/runs/49979662832) 对应 `fb9486e`。PR 09 开日志后的尾延迟仍待独立复核。这里的 PR 编号来自[重构计划](refactoring-plan.md)。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+**P0 至 P4 已合入 main，P5 已在两个依赖分支完成本地验证。** [08A（#44）](https://github.com/Yjjvae/pulsegate/pull/44)、[08B（#45）](https://github.com/Yjjvae/pulsegate/pull/45)、[09（#46）](https://github.com/Yjjvae/pulsegate/pull/46)、[10（#47）](https://github.com/Yjjvae/pulsegate/pull/47) 已依次合并，[主线 CI](https://github.com/Yjjvae/pulsegate/actions/runs/49979662832) 对应 `fb9486e`。PR 09 开日志后的尾延迟仍待独立复核。这里的 PR 编号来自[重构计划](refactoring-plan.md)。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
 
 保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
@@ -140,9 +140,15 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 
 ## P5 · PR 11 共享路由限流接口
 
-- 起点 `fb9486e`。旧版测试复现了显式启用共享限流被静默忽略。新增 `routes[].shared_rate_limit`，默认关闭，属于静态配置。当前 CLI 未编入共享后端，检查和启动均拒绝启用。路由测试注入异步检查，验证本地拒绝优先、配额耗尽 429、异常 503、本地降级和调用方取消。见[复盘](interview-fixes.md#pr-11)。
+- 起点 `fb9486e`。旧版测试复现了显式启用共享限流被静默忽略。新增 `routes[].shared_rate_limit`，默认关闭，属于静态配置。PR 11 的 CLI 未编入共享后端，检查和启动均拒绝启用。路由测试注入异步检查，验证本地拒绝优先、配额耗尽 429、异常 503、本地降级和调用方取消。见[复盘](interview-fixes.md#pr-11)。
 - Debug、ASan/UBSan、TSan 各 161/161。用 `ctest --preset debug -R 'SharedLimit|ConfigManagerTest|ConfigCliTest' --repeat until-fail:20 --output-on-failure` 复测 160/160。当前 Debug 检查 227 份历史压测 YAML，通过六组回环诊断。未运行跨实例实验。
-- PR 12 先验证异步 Redis 客户端能否配合取消和停机，落实挂起上限、独立指标、Lua 扣减和双实例实验，再允许启用共享配置。不要在超时后重放扣减。
+
+## P5 · PR 12 Redis + Lua
+
+- 基于 [PR 11（#48）](https://github.com/Yjjvae/pulsegate/pull/48) 的 `2c1c250`，分支 `codex/pr12-redis-quota`。先复现三组启动失败，再接入异步单次 EVAL。默认关闭，配置变更需重启。见[面试复盘](interview-fixes.md#pr-12)。
+- 默认 Debug 161/161。开启 Redis 的 Debug、ASan/UBSan、TSan 各 162/162，六组 Redis 集成场景在各构建下再连续通过三轮。Ubuntu 24.04、Boost 1.83 的 Release 也通过这六组。在线构建受 yaml-cpp 下载阻塞，容器实测复用固定版本依赖源码离线编译。
+- [双网关实验](benchmarks/p5-redis-quota.md)在 1.9535 秒内放行 7/40，另 33 次为 429。暂停和停止 Redis 时两种策略分别返回 503 和 200，普通代理与健康检查可用。恢复后两台挂起数均为零。
+- 前置合并后核对 PR 12 目标分支、差异和 CI。合并与发布另行决定。
 
 ## 合并验证与远端配合
 

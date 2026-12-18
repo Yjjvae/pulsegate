@@ -159,9 +159,13 @@ GET 或 HEAD 如果会修改业务状态，重复执行有风险。详见[故障
 收到 `SIGHUP` 时，配置管理器在专用线程读取并校验候选配置，仅动态发布日志设置。
 监听地址、线程数、Session 限制、全局限流、上游和路由变化都需要重启。校验失败时保留旧快照。
 
-### 共享路由限流（PR 11）
+### 共享路由限流（PR 11–12）
 
-`routes[].shared_rate_limit` 默认为关闭。**当前网关程序尚未编入 Redis 后端**，显式启用会在 `--check-config` 和启动时报告对应路由的错误。关闭时不会创建共享限流连接。字段示例见[配置文件](config/pulsegate.example.yaml)，修改后需要重启。
+默认构建无需 Redis。用 `-DPULSEGATE_ENABLE_REDIS=ON` 编译后，在[配置](config/pulsegate.redis.yaml)里指定 `redis.host` 并逐路由打开 `shared_rate_limit.enabled`。未编入支持时显式启用会被拒绝。关闭时不连 Redis。修改这些字段后需重启。
+
+`redis.port` 默认 6379，`max_pending` 默认每个进程 64 个在途检查，满时立即走故障策略。键由 `key_prefix`（默认 `pulsegate:quota:`）与路由名拼接。共享同一桶的实例必须使用相同前缀、路径和额度参数。速率和容量上限均为 10⁹，空桶补满时间至多 365 天。
+
+只适用于隔离网络中的单 Redis 服务，当前不支持 TLS、认证或集群重定向。每次检查使用独立 TCP 连接。见[双实例实验及回退](docs/benchmarks/p5-redis-quota.md)。
 
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |

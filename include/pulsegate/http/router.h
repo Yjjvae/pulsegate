@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/cancellation_signal.hpp>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -36,6 +37,7 @@ struct RequestContext {
     std::shared_ptr<Observability> observability{};
     std::string upstream{};
     std::string proxy_outcome{};
+    net::asio::cancellation_slot quota_cancel{};
 };
 
 using HttpHandler = std::function<net::Awaitable<HttpResponse>(RequestContext&, HttpRequest)>;

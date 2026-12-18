@@ -72,7 +72,15 @@ routes:
             result = self.invoke(mode, self.config)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("routes[0].shared_rate_limit.enabled", result.stderr)
-            self.assertIn("unavailable in this build", result.stderr)
+            self.assertRegex(result.stderr, r"unavailable in this build|requires redis.host")
+
+    def test_invalid_redis_config_is_reported_before_dial(self):
+        self.config.write_text("""redis: {host: "", port: 65536, max_pending: 0, key_prefix: "", typo: 1}
+""")
+        result = self.invoke("--check-config", self.config)
+        self.assertNotEqual(result.returncode, 0)
+        for field in ("host", "port", "max_pending", "key_prefix", "typo"):
+            self.assertIn("redis." + field, result.stderr)
 
     def test_examples_and_usage(self):
         for name in ("example", "docker"):

@@ -7,6 +7,7 @@ project(
   LANGUAGES CXX
 )
 
+option(PULSEGATE_ENABLE_REDIS "Enable asynchronous Redis shared quotas" OFF)
 option(PULSEGATE_BUILD_TESTS "Build PulseGate tests" ON)
 option(PULSEGATE_BUILD_EXAMPLES "Build the sync server and static file examples" OFF)
 option(PULSEGATE_BUILD_FUZZERS "Build libFuzzer targets (Clang only)" OFF)

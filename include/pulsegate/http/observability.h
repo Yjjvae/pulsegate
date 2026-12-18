@@ -85,6 +85,9 @@ class MetricsRegistry {
     void removeOutputBufferBytes(std::size_t value) noexcept;
     void addProxyBodyFrame(std::size_t bytes) noexcept;
     void removeProxyBodyFrame(std::size_t bytes) noexcept;
+    void recordSharedLimit(std::string_view outcome);
+    void sharedStarted() noexcept;
+    void sharedFinished(std::chrono::steady_clock::duration elapsed) noexcept;
     void recordLogDrop() noexcept;
     [[nodiscard]] std::string renderPrometheus() const;
 
