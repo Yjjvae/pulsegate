@@ -1,12 +1,12 @@
 # PulseGate 精简重构计划
 
-基于 2026-12-13 本地代码 47244f3（分支 docs/add-interview-demo-guide）。完成情况见各阶段勾选项，文件路径相对仓库根目录。阶段编号用于安排合并顺序，不代表已发布的版本。
+初始基线为 `47244f3`。P0 至 P5 已合入主线，P6 和 P7 是可选方案。下文保留原始模块路径和各阶段的验收条件。阶段编号用于安排合并顺序，不代表已发布的版本。
 
 接手时先读 [开发交接](development-status.md)。跨环境验证与发布安排见 [远程开发与部署计划](pulsegate-remote-plan.md)。
 
 ## 交付目标与停止条件
 
-面向 C++ 后端和基础架构求职，优先展示两项成果。一是能解释并复现的连接池故障修复，二是有内存和尾延迟数据的流式代理。需要展示分布式能力时，再完成双实例共享配额实验。
+优先验证两项改动。一是能解释并复现的连接池故障修复，二是有内存和尾延迟数据的流式代理。随后用双实例实验验证共享配额。
 
 | 阶段 | 建议拆分 | 交付结果 | 依赖 |
 |---|---|---|---|
@@ -19,18 +19,18 @@
 | P6 | PR 13–14 | 按需引入 Protobuf 与 gRPC，动态配置 | P4，若做 P5 则先完成 P5 |
 | P7 | 独立部署变更 | 按需验证 Kubernetes 滚动更新 | 至少 P4，无需等待 P6 |
 
-**建议在 P4 发布精简版，在 P5 完成分布式求职版。** P6 仅在需要跨实例无重启更新时启动。P7 仅针对云原生岗位。Kafka、MinIO、二级缓存、自动重试均不进入本轮。默认构建及单实例启动不需要 Redis、gRPC 服务或集群。
+发布范围见[变更记录](../CHANGELOG.md)。P6 仅在需要跨实例无重启更新时启动。P7 仅在需要云原生部署时启动。Kafka、MinIO、二级缓存均不进入本轮。自动重试仅限 PR 08B 的一次故障转移。默认构建及单实例启动不需要 Redis、gRPC 服务或集群。
 
-## 目标架构
+## 目标架构与现状
 
 ```text
-客户端 → Listener → Session / strand → HTTP 请求解析 → Router
-    → 本地令牌桶 → [共享配额] → 上游选择与熔断准入
+客户端 → Listener → Session / strand → HTTP 请求解析 → 全局限流 → Router
+    → 路由限流 → [共享配额] → 上游选择与熔断准入
     → 独占连接租约 → 上游响应增量解析 → 等待下游写完 → 再读
                               ↓
                     判定连接归还或丢弃，记录事务结果
 
-YAML → 校验 → 运行时配置快照 ← [可选 gRPC 配置流]
+YAML → 校验 → 启动配置（当前仅日志支持热更新，gRPC 属于 P6 设想）
 日志 → spdlog → 标准流        指标 → prometheus-cpp → 现有 /metrics
 ```
 
@@ -87,7 +87,7 @@ YAML → 校验 → 运行时配置快照 ← [可选 gRPC 配置流]
 ## P2　先合并入口，再删除功能
 
 - [x] **PR 04** 将 CLI 和 YAML 两套入口合到同一个 Config → 校验 → 装配流程。先补齐 YAML 对仍需保留的全局限流及 per_client 选项的支持。旧 --proxy-upstream 示例迁为 endpoints 和 path_prefix=/proxy/，保持路径不变。保留 --config、--check-config、--help、--version。检查模式不监听、不连接外部服务。
-- [x] 先迁移 README、Docker、CI、压测工具和面试演示，再去掉重复参数。移除尚未接入运行路径的 pool_shards、output_high_water_bytes、output_low_water_bytes，更新两份示例 YAML、校验、staticChanges 和 tests/unit/config_test.cpp。遇到已删除的字段或参数要报具体路径和迁移提示，避免静默忽略。[迁移说明](config-migration.md)及[验证记录](development-status.md)。
+- [x] 先迁移 README、Docker、CI、压测工具和演示配置，再去掉重复参数。移除尚未接入运行路径的 pool_shards、output_high_water_bytes、output_low_water_bytes，更新两份示例 YAML、校验、staticChanges 和 tests/unit/config_test.cpp。遇到已删除的字段或参数要报具体路径和迁移提示，避免静默忽略。[迁移说明](config-migration.md)及[验证记录](development-status.md)。
 - [x] **PR 05** 将同步服务器、静态文件处理与线程池移到 examples/。在根目录和 app、src、tests 的 CMakeLists 中调整目标，PULSEGATE_BUILD_EXAMPLES 默认 OFF。开启时单独构建示例及对应测试，Docker 默认构建不依赖 examples 目录。
 - [x] **PR 06** 自外向内移除缓存。先清理 RouteConfig::cache、配置文件和路由注册，再删除 Router::route_caches_、cacheMetrics、RequestContext 的 buffer_response_for_cache/cache_status、日志及指标字段，最后删 ResponseCache 实现与专属测试。更新 tests/unit/{router,config,observability}_test.cpp 和集成测试。保留 HEAD 原有处理直到 P3 完成。
 
@@ -101,22 +101,27 @@ YAML → 校验 → 运行时配置快照 ← [可选 gRPC 配置流]
 
 [本地验收记录](benchmarks/p3-proxy-baseline.md)。验收要求完整正文校验一致，固定并发时内部峰值在途正文受读取窗口及帧开销约束。报告 RSS、P99 和首字节变化，区分内核缓冲与用户态内存。先保留旧解析适配器供 PR 07 过渡，必要时回退 PR 08 恢复旧消费者。
 
+### P3 后续故障修复
+
+- [x] **PR 08A** 为代理与主动健康探测增加可取消的 DNS 等待。系统解析阻塞期间验证单槽池再次分配、事务总期限、停机取消、探测超时和迟到回调。见[实验与复盘](incident-reviews.md#pr-08a)。
+- [x] **PR 08B** 在停止上游到摘除之间连续请求。仅 GET、HEAD 在未开始下游响应且发生上游传输故障时，允许切换到不同的健康端点一次。两次尝试与池等待共享总期限，逐次结算健康、熔断与上游指标。见[故障转移复盘](incident-reviews.md#pr-08b)。
+
 ## P4　替换通用组件，保留业务语义
 
-- [ ] **PR 09，spdlog** 先用 tests/unit/observability_test.cpp 锁定日志格式、请求 ID、脱敏、队列满、级别热更新和退出刷新。保留 AccessLog 及薄封装，验证所选版本是否支持现有满队列丢新和丢弃计数语义。无法满足时保留现有实现，禁止阻塞 I/O worker。通过对照后删除自研队列和日志线程。
-- [ ] **PR 10，prometheus-cpp** 保留现有 /metrics 路由，使用库的注册表和文本序列化，统一收口 Router 的限流指标。保留低基数标签和桶边界，接入实际排队增减，区分排队、TCP 建连、代理总耗时。仅新建连接记建连时间。修正语义变化的旧指标时给出新旧映射。
-- [ ] 每个依赖独立更新 cmake/Dependencies.cmake、目标链接、docs/dependencies.md、Docker 构建和运行库、CI。固定版本和来源，核对许可证。比较依赖引入前后的构建时间、镜像体积、成功吞吐和 P99。
+- [x] **PR 09，spdlog** 保留 AsyncLogger 接口，使用独立线程池，队满丢新并按请求计数。已验证字段、脱敏、热更新、慢输出和退出刷新。见[性能对照](benchmarks/p4-logging.md)及[技术复盘](incident-reviews.md#pr-09)。
+- [x] **PR 10，prometheus-cpp** 保留现有 /metrics 路由，使用库的注册表和文本序列化，统一收口 Router 的限流指标。保留低基数标签和桶边界，接入实际排队增减，区分排队、TCP 建连、代理总耗时。仅新建连接记建连时间。见[指标映射](metrics.md)和[验证记录](benchmarks/p4-proxy-baseline.md)。
+- [x] 每个依赖独立更新 cmake/Dependencies.cmake、目标链接、docs/dependencies.md、Docker 构建和运行库、CI。固定版本和来源，核对许可证。比较依赖引入前后的构建时间、镜像体积、成功吞吐和 P99。
 
 验收时模拟慢日志输出、并发抓取、排队超时和优雅停机。队列与 gauge 能回落，日志与客户端状态一致。两次替换可分别撤回，不保留两套长期运行的后端。如果新增依赖收益有限，P5 仅依赖稳定的观测接口。
 
 ## P5　只为共享配额引入 Redis
 
-- [ ] **PR 11** 保留 RateLimiter::check 的同步本地检查，在 Router::handle 路由限流通过后、获取上游连接前增加可选异步检查。首版仅按稳定路由 ID 共享配额。配置包括开关、速率、突发量、超时、故障策略。未启用时不建连接，未编入支持却显式启用时拒绝启动。
-- [ ] **PR 12** 先验证异步客户端与现有 Boost、CMake、取消机制是否兼容，再固定依赖。Lua 单次原子完成补充、扣减、重试时间和过期设置，使用一致的时间来源。限制挂起请求数，超时后不盲目重放扣减。配额耗尽返回 429 与 Retry-After，依赖异常按路由降级为本地保护或返回 503，独立计数。
-- [ ] 在 Compose 增加可选双网关和 Redis 环境，固定总负载交替访问两个实例。以同一桶的初始突发量 B、速率 R、实测区间 T 验证成功数不超过 B + R×T，另验充足负载下确实能用完配额。排除本地限流干扰，记录 Lua 调用耗时、错误、降级与恢复。
-- [ ] 对比关闭共享限流、正常共享、Redis 慢响应、断开与恢复。检查健康接口和其他路由仍可用，退出后无悬挂协程。报告降级期间不保证严格全局配额。
+- [x] **PR 11** 保留 RateLimiter::check 的同步本地检查，在 Router::handle 路由限流通过后、获取上游连接前增加可选异步检查。首版仅按稳定路由 ID 共享配额。配置包括开关、速率、突发量、超时、故障策略。未启用时不建连接，未编入支持却显式启用时拒绝启动。
+- [x] **PR 12** 先验证异步客户端与现有 Boost、CMake、取消机制是否兼容，再固定依赖。Lua 单次原子完成补充、扣减、重试时间和过期设置，使用一致的时间来源。限制挂起请求数，超时后不盲目重放扣减。配额耗尽返回 429 与 Retry-After，依赖异常按路由降级为本地保护或返回 503，独立计数。
+- [x] 在 Compose 增加可选双网关和 Redis 环境，固定总负载交替访问两个实例。以同一桶的初始突发量 B、速率 R、实测区间 T 验证成功数不超过 B + R×T，另验充足负载下确实能用完配额。排除本地限流干扰，记录 Lua 调用耗时、错误、降级与恢复。
+- [x] 对比关闭共享限流、正常共享、Redis 慢响应、断开与恢复。检查健康接口和其他路由仍可用，退出后无悬挂协程。报告降级期间不保证严格全局配额。
 
-验收后即可完成分布式版。回退关闭共享策略并按当前配置能力重启，明确告知此时只保障本地配额。无 Redis 二级缓存、批量令牌预取或额外消息队列。
+双实例验证见[共享配额实验](benchmarks/p5-redis-quota.md)。回退关闭共享策略并按当前配置能力重启，明确告知此时只保障本地配额。无 Redis 二级缓存、批量令牌预取或额外消息队列。
 
 ## P6　可选的动态配置控制面
 
@@ -130,7 +135,7 @@ YAML → 校验 → 运行时配置快照 ← [可选 gRPC 配置流]
 
 ## 每阶段合并检查
 
-从工作树根目录执行，首次构建需满足仓库依赖要求。以下为计划命令，本次文档编写未执行这些构建。
+从工作树根目录执行。其他构建选项和检查方法见[开发指南](development.md)。
 
 ```bash
 cmake -S . -B build/refactor-debug -DCMAKE_BUILD_TYPE=Debug -DPULSEGATE_BUILD_TESTS=ON
@@ -140,5 +145,5 @@ docker compose config -q
 ```
 
 - [ ] 每次合并附变更范围、测试结果、配置迁移、可回退提交及对应配置。涉及异步生命周期时加独立 ASan/UBSan 和 TSan 构建，涉及解析器时运行 tests/fuzz 中现有请求解析目标并给响应解析补专门的边界测试。
-- [ ] P1、P3、P4、P5 用同一负载复测。记录异常样本和误差，性能下降超出重复运行波动时先定位。所有简历数字注明路径、版本、并发和环境。
-- [ ] 更新 README、CHANGELOG、docs/interview-demo.md 和架构图。把教程保留为历史实现说明。演示写明自研解析器，按响应头的 X-Request-Id 对照日志。将连接池复现、流式内存曲线、双实例限流分别整理为可独立演示的案例。
+- [ ] P1、P3、P4、P5 用同一负载复测。记录异常样本和误差，性能下降超出重复运行波动时先定位。所有性能数据注明路径、版本、并发和环境。
+- [ ] 涉及用户可见变化时更新 README、CHANGELOG 和[请求路径](gateway.md#请求路径)。演示写明自研解析器，按响应头的 X-Request-Id 对照日志。将连接池复现、流式内存曲线、双实例限流分别整理为可独立演示的案例。

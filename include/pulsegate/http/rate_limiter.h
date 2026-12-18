@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -42,6 +43,20 @@ struct RateLimitConfig {
     std::size_t shard_count{16};
     std::size_t max_keys{10'000};
     std::chrono::milliseconds idle_ttl{std::chrono::minutes(10)};
+};
+
+struct SharedQuotaBusy : std::exception {};
+
+enum class SharedFailurePolicy { Reject, Local };
+
+struct SharedRateLimitConfig {
+    bool enabled{false};
+    double requests_per_second{1};
+    double burst{1};
+    std::chrono::milliseconds timeout{50};
+    SharedFailurePolicy failure_policy{SharedFailurePolicy::Reject};
+
+    bool operator==(const SharedRateLimitConfig&) const = default;
 };
 
 struct RateLimitDecision {

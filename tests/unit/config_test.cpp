@@ -70,6 +70,31 @@ logging:
   format: json
 )yaml";
 
+TEST(ConfigLoaderTest, RejectsUnsupportedSharedLimitAndReportsPolicyErrors) {
+    ConfigFile file{R"yaml(
+upstreams:
+  - {name: catalog, endpoints: ["localhost:9001"]}
+routes:
+  - path_prefix: /api/
+    upstream: catalog
+    shared_rate_limit: {enabled: true, requests_per_second: 10, burst: 3}
+  - path_prefix: /other/
+    upstream: catalog
+    shared_rate_limit: {requests_per_second: 0, burst: 0, timeout_ms: 0, failure_policy: ignore}
+)yaml"};
+    try {
+        (void)ConfigLoader{}.loadFromFile(file.path());
+        FAIL() << "shared limits silently ignored";
+    } catch (const ConfigValidationError& error) {
+        const std::string message = error.what();
+        EXPECT_NE(message.find("routes[0].shared_rate_limit.enabled"), std::string::npos);
+        for (const auto field : {"requests_per_second", "burst", "timeout_ms", "failure_policy"}) {
+            EXPECT_NE(message.find(std::string("routes[1].shared_rate_limit.") + field),
+                      std::string::npos);
+        }
+    }
+}
+
 TEST(ConfigLoaderTest, RejectsRemovedRouteCacheEvenWhenDisabled) {
     ConfigFile file{R"yaml(
 upstreams:
@@ -222,6 +247,16 @@ TEST(ConfigManagerTest, PublishesDynamicChangeButKeepsSnapshotOnStaticChange) {
     EXPECT_EQ(third_result.restart_required, std::vector<std::string>{"global_rate_limit"});
     EXPECT_TRUE(manager->snapshot()->value.global_rate_limit->per_client);
     EXPECT_EQ(manager->snapshot()->value.logging.level, "debug");
+    changed = std::string(kValidConfig);
+    changed.insert(changed.find("    rate_limit:"),
+                   "    shared_rate_limit: {enabled: false, timeout_ms: 75}\n");
+    file.write(changed);
+    std::promise<ConfigReloadResult> fourth;
+    manager->requestReload(
+        [&fourth](ConfigReloadResult result) { fourth.set_value(std::move(result)); });
+    const auto fourth_result = fourth.get_future().get();
+    EXPECT_FALSE(fourth_result.published);
+    EXPECT_EQ(fourth_result.restart_required, std::vector<std::string>{"routes[0]"});
     manager.reset();
     guard.reset();
     runner.join();

@@ -78,3 +78,19 @@ foreach(target IN ITEMS pulsegate_net pulsegate_http pulsegate_unit_tests)
     endif()
   endforeach()
 endforeach()
+
+# Hold real Asio resolver workers in getaddrinfo without relying on external DNS.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(pulsegate_dns_tests integration/dns_deadline_test.cpp)
+  target_link_libraries(pulsegate_dns_tests PRIVATE PulseGate::http GTest::gtest_main)
+  target_link_options(pulsegate_dns_tests PRIVATE "LINKER:--wrap=getaddrinfo")
+  gtest_discover_tests(pulsegate_dns_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 15)
+endif()
+
+if(PULSEGATE_ENABLE_REDIS)
+  find_program(REDIS_SERVER redis-server REQUIRED)
+  add_test(NAME RedisQuotaTest COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/redis_quota_test.py"
+    "$<TARGET_FILE:pulsegate>" "${REDIS_SERVER}")
+  set_tests_properties(RedisQuotaTest PROPERTIES TIMEOUT 40)
+endif()

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/cancellation_signal.hpp>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -36,6 +37,7 @@ struct RequestContext {
     std::shared_ptr<Observability> observability{};
     std::string upstream{};
     std::string proxy_outcome{};
+    net::asio::cancellation_slot quota_cancel{};
 };
 
 using HttpHandler = std::function<net::Awaitable<HttpResponse>(RequestContext&, HttpRequest)>;
@@ -46,6 +48,10 @@ struct Route {
     std::string name;
     bool prefix_match{false};
     HttpHandler handler;
+    SharedRateLimitConfig shared_rate_limit{};
+    // Providers must honor Asio cancellation and never replay a timed-out debit.
+    std::function<net::Awaitable<RateLimitDecision>(std::string, SharedRateLimitConfig)>
+        shared_check{};
 };
 
 class Router {
@@ -57,7 +63,6 @@ class Router {
     [[nodiscard]] std::optional<Route> match(HttpMethod method, std::string_view target) const;
     net::Awaitable<HttpResponse> handle(RequestContext& context, HttpRequest request) const;
     [[nodiscard]] std::string nextRequestId();
-    [[nodiscard]] std::string rateLimitMetrics() const;
     void setObservability(std::shared_ptr<Observability> observability);
     [[nodiscard]] std::shared_ptr<Observability> observability() const;
     void setReadyCallback(std::function<bool()> callback);

@@ -282,6 +282,13 @@ net::Awaitable<void> HttpSession::run() {
             .set_current_proxy =
                 [weak = weak_from_this()](std::weak_ptr<ProxySession> proxy) {
                     if (auto session = weak.lock()) {
+                        // A pool wait may have outlived the downstream drain deadline.
+                        if (session->state_ == SessionState::Closing ||
+                            session->state_ == SessionState::Closed) {
+                            if (auto active = proxy.lock())
+                                active->cancel(ProxyStopReason::ServerShutdown);
+                            return;
+                        }
                         session->current_proxy_ = std::move(proxy);
                     }
                 },
@@ -299,8 +306,17 @@ net::Awaitable<void> HttpSession::run() {
                         session->socket_.cancel(ignored);
                     }
                 },
-            .observability = observability_};
-        auto response = co_await router_->handle(context, std::move(*request));
+            .observability = observability_,
+            .quota_cancel = quota_cancel_.slot()};
+        HttpResponse response;
+        try {
+            response = co_await router_->handle(context, std::move(*request));
+        } catch (const boost::system::system_error& error) {
+            if (error.code() == net::asio::error::operation_aborted &&
+                (state_ == SessionState::Closing || state_ == SessionState::Closed))
+                break;
+            throw;
+        }
         current_proxy_.reset();
         if (!response.already_written) {
             co_await writeResponse(response, head_request);
@@ -452,6 +468,7 @@ void HttpSession::closeInExecutor(StopReason reason) {
         stop_reason_ = reason;
     }
     deadline_->disarm();
+    quota_cancel_.emit(net::asio::cancellation_type::terminal);
     if (auto proxy = current_proxy_.lock()) {
         proxy->cancel(reason == StopReason::ServerShutdown ? ProxyStopReason::ServerShutdown
                                                            : ProxyStopReason::DownstreamClosed);
@@ -647,12 +664,11 @@ std::shared_ptr<Router> HttpServer::makeDefaultRouter(
     const auto metrics = [weak_router](RequestContext&,
                                        HttpRequest) -> net::Awaitable<HttpResponse> {
         HttpResponse response;
-        response.body = "pulsegate_ready 1\n";
         if (const auto locked_router = weak_router.lock()) {
             if (const auto observability = locked_router->observability()) {
-                response.body.append(observability->renderPrometheus());
+                observability->metrics().setReady(locked_router->ready());
+                response.body = observability->renderPrometheus();
             }
-            response.body.append(locked_router->rateLimitMetrics());
         }
         response.headers.add("Content-Type", "text/plain; version=0.0.4");
         co_return response;

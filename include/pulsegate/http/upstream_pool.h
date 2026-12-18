@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "pulsegate/http/upstream_connection.h"
@@ -20,6 +21,7 @@
 
 namespace pulsegate::http {
 
+class Observability;
 class UpstreamPool;
 class ProxySession;
 
@@ -106,61 +108,77 @@ class UpstreamPool : public std::enable_shared_from_this<UpstreamPool> {
 
     template <typename CompletionToken>
     auto asyncAcquire(CompletionToken&& token) {
+        return asyncAcquireUntil(std::chrono::steady_clock::time_point::max(),
+                                 std::forward<CompletionToken>(token));
+    }
+
+    template <typename CompletionToken>
+    auto asyncAcquireUntil(std::chrono::steady_clock::time_point deadline,
+                           CompletionToken&& token) {
+        return asyncAcquireUntil(deadline, {}, std::forward<CompletionToken>(token));
+    }
+
+    template <typename CompletionToken>
+    auto asyncAcquireUntil(std::chrono::steady_clock::time_point deadline,
+                           std::shared_ptr<Observability> metrics, CompletionToken&& token) {
         return net::asio::async_initiate<CompletionToken, void(net::ErrorCode, UpstreamLease)>(
-            [self = shared_from_this()](auto completion_handler) {
+            [self = shared_from_this(), deadline, metrics](auto completion_handler) {
                 using Handler = std::decay_t<decltype(completion_handler)>;
                 auto handler = std::make_shared<Handler>(std::move(completion_handler));
                 const auto reply_executor = net::asio::get_associated_executor(*handler);
-                net::asio::post(self->strand_, [self, handler, reply_executor]() mutable {
-                    self->scheduleCleanup();
-                    if (self->stopping_) {
-                        net::asio::post(reply_executor, [handler]() mutable {
-                            (*handler)(net::ErrorCode(net::asio::error::operation_aborted),
-                                       UpstreamLease{});
-                        });
-                        return;
-                    }
-                    auto acquired_lease = self->policy_.acquire();
-                    if (acquired_lease.valid()) {
-                        self->attachTransport(acquired_lease);
-                        acquired_lease.attachOwner(self);
-                        net::asio::post(reply_executor,
-                                        [handler, lease = std::move(acquired_lease)]() mutable {
-                                            (*handler)(net::ErrorCode{}, std::move(lease));
-                                        });
-                        return;
-                    }
-                    if (self->waiters_.size() >= self->limits_.max_waiters) {
-                        net::asio::post(reply_executor, [handler]() mutable {
-                            (*handler)(net::ErrorCode(net::asio::error::no_buffer_space),
-                                       UpstreamLease{});
-                        });
-                        return;
-                    }
-                    auto waiter = std::make_shared<Waiter>();
-                    waiter->complete = [handler, reply_executor](
-                                           net::ErrorCode error,
-                                           UpstreamLease completed_lease) mutable {
-                        net::asio::post(
-                            reply_executor,
-                            [handler, error, lease = std::move(completed_lease)]() mutable {
-                                (*handler)(error, std::move(lease));
+                net::asio::post(
+                    self->strand_, [self, handler, reply_executor, deadline, metrics]() mutable {
+                        self->scheduleCleanup();
+                        if (self->stopping_) {
+                            net::asio::post(reply_executor, [handler]() mutable {
+                                (*handler)(net::ErrorCode(net::asio::error::operation_aborted),
+                                           UpstreamLease{});
                             });
-                    };
-                    waiter->timer = std::make_unique<net::asio::steady_timer>(self->strand_);
-                    waiter->timer->expires_after(self->limits_.acquire_timeout);
-                    waiter->timer->async_wait([weak = std::weak_ptr<UpstreamPool>(self),
-                                               waiter](const net::ErrorCode& error) {
-                        if (!error) {
-                            if (auto pool = weak.lock()) {
-                                pool->completeWaiter(waiter,
-                                                     net::ErrorCode(net::asio::error::timed_out),
-                                                     UpstreamLease{});
-                            }
+                            return;
                         }
+                        auto acquired_lease = self->policy_.acquire();
+                        if (acquired_lease.valid()) {
+                            self->attachTransport(acquired_lease);
+                            acquired_lease.attachOwner(self);
+                            net::asio::post(reply_executor,
+                                            [handler, lease = std::move(acquired_lease)]() mutable {
+                                                (*handler)(net::ErrorCode{}, std::move(lease));
+                                            });
+                            return;
+                        }
+                        if (self->waiters_.size() >= self->limits_.max_waiters) {
+                            net::asio::post(reply_executor, [handler]() mutable {
+                                (*handler)(net::ErrorCode(net::asio::error::no_buffer_space),
+                                           UpstreamLease{});
+                            });
+                            return;
+                        }
+                        auto waiter = std::make_shared<Waiter>();
+                        waiter->complete = [handler, reply_executor](
+                                               net::ErrorCode error,
+                                               UpstreamLease completed_lease) mutable {
+                            net::asio::post(
+                                reply_executor,
+                                [handler, error, lease = std::move(completed_lease)]() mutable {
+                                    (*handler)(error, std::move(lease));
+                                });
+                        };
+                        waiter->timer = std::make_unique<net::asio::steady_timer>(self->strand_);
+                        waiter->timer->expires_at(std::min(
+                            deadline,
+                            std::chrono::steady_clock::now() + self->limits_.acquire_timeout));
+                        waiter->timer->async_wait([weak = std::weak_ptr<UpstreamPool>(self),
+                                                   waiter](const net::ErrorCode& error) {
+                            if (!error) {
+                                if (auto pool = weak.lock()) {
+                                    pool->completeWaiter(
+                                        waiter, net::ErrorCode(net::asio::error::timed_out),
+                                        UpstreamLease{});
+                                }
+                            }
+                        });
+                        self->enqueue(std::move(waiter), metrics);
                     });
-                    self->waiters_.push_back(std::move(waiter));
-                });
             },
             token);
     }
@@ -174,9 +192,12 @@ class UpstreamPool : public std::enable_shared_from_this<UpstreamPool> {
     struct Waiter {
         std::function<void(net::ErrorCode, UpstreamLease)> complete;
         std::unique_ptr<net::asio::steady_timer> timer;
+        std::shared_ptr<Observability> observability;
+        std::chrono::steady_clock::time_point queued_at;
         bool done{false};
     };
 
+    void enqueue(std::shared_ptr<Waiter> waiter, std::shared_ptr<Observability> observability);
     void completeWaiter(std::shared_ptr<Waiter> waiter, net::ErrorCode error, UpstreamLease lease);
     void returnLease(UpstreamLease lease, std::optional<DiscardReason> reason);
     void scheduleCleanup();

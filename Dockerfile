@@ -24,8 +24,9 @@ COPY include ./include
 COPY src ./src
 COPY app ./app
 
-RUN cmake --preset release \
-    && cmake --build --preset release --parallel
+ARG PULSEGATE_ENABLE_REDIS=OFF
+RUN cmake --preset release -DPULSEGATE_ENABLE_REDIS=${PULSEGATE_ENABLE_REDIS} \
+    && cmake --build --preset release --parallel 3
 
 FROM ubuntu:24.04 AS runtime
 
@@ -38,6 +39,9 @@ RUN apt-get update \
         --home-dir /nonexistent --shell /usr/sbin/nologin pulsegate
 
 COPY --from=build /src/build/release/app/pulsegate /usr/local/bin/pulsegate
+COPY --from=build /src/build/release/_deps/spdlog-src/LICENSE /usr/share/doc/pulsegate/spdlog.LICENSE
+COPY --from=build /src/build/release/_deps/spdlog-src/include/spdlog/fmt/bundled/fmt.license.rst /usr/share/doc/pulsegate/fmt.LICENSE
+COPY --from=build /src/build/release/_deps/prometheus_cpp-src/LICENSE /usr/share/doc/pulsegate/prometheus-cpp.LICENSE
 COPY config/pulsegate.docker.yaml /etc/pulsegate/config.yaml
 
 USER 10001:10001

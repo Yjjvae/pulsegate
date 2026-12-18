@@ -16,7 +16,6 @@ class UpstreamConnection : public std::enable_shared_from_this<UpstreamConnectio
 
     [[nodiscard]] const UpstreamEndpoint& endpoint() const noexcept;
     [[nodiscard]] net::asio::any_io_executor executor() const noexcept;
-    [[nodiscard]] net::tcp::resolver& resolver() noexcept;
     [[nodiscard]] net::tcp::socket& socket() noexcept;
     [[nodiscard]] bool isOpen() const noexcept;
     void cancelAndClose();
@@ -26,7 +25,6 @@ class UpstreamConnection : public std::enable_shared_from_this<UpstreamConnectio
 
     UpstreamEndpoint endpoint_;
     net::asio::strand<net::asio::any_io_executor> strand_;
-    net::tcp::resolver resolver_;
     net::tcp::socket socket_;
 };
 

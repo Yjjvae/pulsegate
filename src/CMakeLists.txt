@@ -59,6 +59,7 @@ target_sources(
     net/deadline.cpp
     net/endpoint.cpp
     net/listener.cpp
+    net/resolve_operation.cpp
 )
 target_include_directories(
   pulsegate_net
@@ -83,6 +84,7 @@ target_sources(
     http/config.cpp
     http/health_checker.cpp
     http/http_parser.cpp
+    http/metrics.cpp
     http/observability.cpp
     http/http_request.cpp
     http/http_response.cpp
@@ -107,4 +109,12 @@ target_link_libraries(
     PulseGate::core
     PulseGate::net
     yaml-cpp
+  PRIVATE
+    spdlog::spdlog
+    prometheus-cpp::core
 )
+
+if(PULSEGATE_ENABLE_REDIS)
+  target_sources(pulsegate_http PRIVATE http/redis_quota.cpp)
+  target_compile_definitions(pulsegate_http PUBLIC PULSEGATE_ENABLE_REDIS=1)
+endif()

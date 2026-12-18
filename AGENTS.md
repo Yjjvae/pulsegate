@@ -5,9 +5,11 @@ PulseGate 是 C++20 / Boost.Asio HTTP 反向代理网关。开发目标是让连
 ## 接手工作
 
 - 先用 `git rev-parse --show-toplevel` 和 `git status -sb` 核对当前检出。命令从含 `CMakeLists.txt`、`app/`、`src/` 的仓库根执行。旧目录 `http_server` 不再是开发入口，源码里的同名文件仍有效。
-- 先读 [开发交接](docs/development-status.md)，再读 [重构计划](docs/refactoring-plan.md) 对应阶段。跨环境工作参考 [远程开发与部署计划](docs/pulsegate-remote-plan.md)。教程和早期工作日志记录历史，当前实现以代码和实测为准。
+- 先读 [开发交接](docs/development-status.md)，再读 [重构计划](docs/refactoring-plan.md) 对应阶段。跨环境工作参考 [远程开发与部署计划](docs/pulsegate-remote-plan.md)。[文档索引](docs/README.md)区分当前指南与历史资料，当前实现以代码和实测为准。
 - 保留已有修改和未跟踪的工具、文档。遵循 [贡献约定](CONTRIBUTING.md)，按任务显式选择文件，区分计划中的 PR 编号、实际提交和已发布版本。完成阶段后同步交接状态与验证证据。
-- 每完成一个计划 PR，单独建分支、验证、提交、推送并创建一个 GitHub 草稿 PR，记录计划编号和实际链接。若依赖尚未合并，先以直接前置分支为目标，前置合并后核对目标分支和差异。合并由维护者决定。
+- 每个计划 PR 单独建分支、验证并提交。遵循 [语义化命名规范](CONTRIBUTING.md#分支提交和-pr-标题)，分支使用 `<type>/<short-topic>`，主题用小写英文和连字符。Commit 与 PR 标题使用英文 `<type>(<scope>): <summary>`，模块名可省略，摘要用祈使句。PR 描述和可选的 Commit 正文使用中文。计划编号只放在描述或正文中。
+- 默认由维护者推送。仅在用户明确要求时执行推送、创建 PR、检查 CI 或合并。创建 PR 时默认使用草稿，在描述中注明关联计划，并在交接文档记录实际链接。若依赖尚未合并，先以直接前置分支为目标，前置合并后核对目标分支和差异。
+- 个人准备材料只保存在本地 `docs/private/` 或已忽略的笔记文件中，不加入 Git 或 PR 描述。公开故障复盘只记录现象、复现步骤、根因、修复取舍与验证证据。提交前检查暂存内容，禁止强制添加本地笔记。
 
 ## 实现边界
 

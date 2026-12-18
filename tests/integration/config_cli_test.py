@@ -57,6 +57,31 @@ routes:
             with self.assertRaises(BlockingIOError):
                 listener.accept()
 
+    def test_shared_limit_requires_provider_before_startup(self):
+        settings = """upstreams:
+  - {name: demo, endpoints: ["127.0.0.1:9001"]}
+routes:
+  - path_prefix: /catalog/
+    upstream: demo
+    shared_rate_limit: {enabled: false, requests_per_second: 10, burst: 2}
+"""
+        self.config.write_text(settings)
+        self.assertEqual(self.invoke("--check-config", self.config).returncode, 0)
+        self.config.write_text(settings.replace("enabled: false", "enabled: true"))
+        for mode in ("--check-config", "--config"):
+            result = self.invoke(mode, self.config)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("routes[0].shared_rate_limit.enabled", result.stderr)
+            self.assertRegex(result.stderr, r"unavailable in this build|requires redis.host")
+
+    def test_invalid_redis_config_is_reported_before_dial(self):
+        self.config.write_text("""redis: {host: "", port: 65536, max_pending: 0, key_prefix: "", typo: 1}
+""")
+        result = self.invoke("--check-config", self.config)
+        self.assertNotEqual(result.returncode, 0)
+        for field in ("host", "port", "max_pending", "key_prefix", "typo"):
+            self.assertIn("redis." + field, result.stderr)
+
     def test_examples_and_usage(self):
         for name in ("example", "docker"):
             result = self.invoke("--check-config", ROOT / f"config/pulsegate.{name}.yaml")
