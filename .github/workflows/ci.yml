@@ -173,7 +173,7 @@ jobs:
       - name: Run clang-tidy
         run: |
           git ls-files -z -- 'app/*.cpp' 'src/*.cpp' 'tests/*.cpp' 'examples/*.cpp' | \
-            xargs -0 -r clang-tidy -p build/ci-clang-tidy --quiet
+            xargs -0 -r -n 1 -P 2 clang-tidy -p build/ci-clang-tidy --quiet
 
   docker-compose:
     name: Docker Compose smoke test
