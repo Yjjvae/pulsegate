@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+test "$(docker compose port gateway 8080)" = 127.0.0.1:8080
+tmp=$(mktemp)
+trap 'rm -- "$tmp"' EXIT
+for route in livez readyz api/hello api/hello; do
+  code=$(curl --noproxy '*' -sS --max-time 5 --retry 3 --retry-connrefused -o "$tmp" -w '%{http_code}' "http://127.0.0.1:8080/$route")
+  test "$code" = 200
+  if [[ $route = api/* ]]; then
+    printf 'hello from mock upstream\n' | cmp - "$tmp"
+  fi
+done

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sha256sum -c SHA256SUMS
+docker compose config --format json | python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+ports = [(name, p.get("host_ip"), str(p["published"]), p["target"])
+         for name, s in c["services"].items() for p in s.get("ports", [])]
+if c["name"] != "pulsegate-ecs" or ports != [("gateway", "127.0.0.1", "8080", 8080)]:
+    sys.exit("unexpected project or port exposure")
+'
+docker image inspect --format "{{.Id}}" $(docker compose config --images | sort -u) | cmp images.ids -
+[[ ${1:-} != --startup ]] || exit 0
+docker compose run --rm --no-deps -T gateway --check-config /etc/pulsegate/config.yaml
