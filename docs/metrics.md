@@ -1,4 +1,4 @@
-# PR 10 · 代理指标迁移
+# 代理指标与监控迁移
 
 仍从网关现有的 `GET /metrics` 抓取 Prometheus 0.0.4 文本。每个 Observability 实例使用独立的 prometheus-cpp 注册表。没有新端口、独立采集线程或 Pushgateway。指标在本进程内累计，重启会清零。
 

@@ -1,0 +1,135 @@
+# 网关运行行为
+
+[快速启动](../README.md)使用默认网关程序。下文的默认值来自程序内置配置，示例 YAML 可以覆盖它们。所有命令从仓库根目录运行。
+
+## 请求路径
+
+```text
+客户端 → Listener → HTTP Session → 请求解析 → 全局限流 → 路由匹配
+                                                        ├─ 本地处理
+                                                        └─ 代理路由
+代理路由 → 路由限流 → 可选共享限流 → 并发准入 → 端点选择与熔断检查
+        → 申请连接租约 → 转发请求 → 逐块读取上游并写入下游 → 归还或丢弃连接
+```
+
+[运行时](../src/runtime/asio_runtime.cpp)让多个 worker 共享一个 `io_context`。每条 [Session](../src/http/http_server.cpp) 用自己的 strand 串行处理连接状态，各端点的[连接池](../src/http/upstream_pool.cpp)用独立 strand 管理租约和等待队列。路由和代理事务分别见 [Router](../src/http/router.cpp) 和 [ReverseProxy](../src/http/reverse_proxy.cpp)。
+
+## 代理与响应边界
+
+代理会移除 hop-by-hop Header，并重建 `Host`、`X-Forwarded-For`、`X-Forwarded-Proto` 与
+`X-Request-Id`。收到最终响应头后，普通响应以 chunked 编码逐块写出。代理每次最多读取
+8 KiB，写完当前帧才继续读。上游单个 chunk 可以跨多次读取，累计解码仍受正文上限约束。
+HEAD、204、304 只写响应头。请求正文仍在大小限制内完整读入后才转发。
+
+`upstreams[].downstream_write_timeout_ms` 限制单次下游写入，须为正整数，默认 5000 毫秒，
+修改后重启生效。单次写入和事务总期限任一在写入期间到期，网关取消写入、丢弃上游连接并记录
+`downstream_timeout`，不计入上游健康和熔断失败。响应已开始时直接关闭流，客户端可能收到不完整的 200。
+
+每个上游端点都有一个 strand-owned 连接池：请求先异步取得独占 Lease；只有完整解析响应、上游
+没有声明 `Connection: close`、没有残留字节且没有超时/取消时，连接才会归还。默认主动探测
+`/healthz`，2 秒一轮；连续 3 次失败会摘除端点，连续 2 次成功会恢复。Health Probe 使用独立连接，
+不会占用业务池。WebSocket Upgrade 和请求 chunked 尚未实现。
+
+GET 和 HEAD 在开始写下游响应头之前，如果遇到 DNS 或建连失败、上游超时或提前断流，
+网关最多再尝试一个不同的健康端点。两次尝试共享一个总期限（默认 10 秒），包括等待连接池。
+每次尝试独立更新上游指标、健康状态和熔断器。访问日志记录最终选中的端点与请求结果。
+POST、完整 HTTP 错误响应、协议解析错误和池过载均不触发切换。
+GET 或 HEAD 如果会修改业务状态，重复执行有风险。详见[故障转移复盘](incident-reviews.md#pr-08b)。
+
+业务请求的 DNS 期限默认为 2 秒，主动探测的总期限默认为 500 毫秒。解析未完成时，
+前者可返回 504，后者记一次探测失败。已进入系统解析器的调用可能继续占用后台线程，
+迟到结果会被忽略。没有可用备用端点、重试失败或总期限耗尽时，客户端仍可能收到 502 或 504。见[故障复盘](incident-reviews.md#pr-08a)。
+
+### 验证连接复用
+
+手工验证连接复用时，将[本地示例](../config/pulsegate.example.yaml)复制为 `config/pulsegate.local.yaml`，仅保留 `127.0.0.1:9001` 端点。
+用 `python3 tools/mock_upstream.py --port 9001 --name upstream-a --keep-alive` 启动上游，
+通过 `--config config/pulsegate.local.yaml` 启动网关。连续访问 `/proxy/one` 和 `/proxy/two`，
+核对上游两条业务请求的 `connection=N` 相同。健康检查单独建连。
+
+## 本地限流与过载保护
+
+顶层 `global_rate_limit` 在路由匹配前生效，`routes[].rate_limit` 在命中路由后、连接上游前生效。
+两处都需要正的有限值 `requests_per_second` 和 `burst`。`per_client` 默认关闭，开启时按 TCP 对端 IP 分桶，
+不信任客户端传入的 `X-Forwarded-For`。
+
+超额请求返回 `429 Too Many Requests` 和向上取整的 `Retry-After` 秒数。`/metrics`
+额外输出 `pulsegate_rate_limit_requests_total`，仅以 `scope`（global/route）和
+`outcome`（allowed/rejected/key_capacity）聚合，绝不把 IP 用作标签。
+
+本地配置中，`/api/version` 优先由内置路由处理。其余匹配 `/api/` 或 `/proxy/` 的获准请求由代理转发。网关不再保存响应供后续请求使用。
+旧配置请删除整个 `routes[].cache` 块。网关过滤响应中的 `X-Cache`，保留 `Cache-Control` 等标准字段。
+详见[配置与监控迁移](config-migration.md#pr-06-移除响应缓存)。
+
+每个上游组的代理在申请连接前检查活动事务数。达到该组默认的 1024 个活动代理事务时，立即返回
+`503 Service Unavailable` 与 `Retry-After: 1`，不会继续积压协程或创建连接。每个上游端点另有独立
+熔断器：默认连续 3 个**上游**失败（连接、超时、协议错误，或启用了默认策略的 5xx）会进入 Open，
+持续 5 秒；Open 期间不会访问该端点，冷却后只允许 1 个 Half-Open 探测。成功探测恢复 Closed，失败
+探测重新开始冷却。客户端断开、服务器停机、路由限流与池准入失败不计为上游失败。连接池已限制每端点
+连接数和 waiter 数；流式代理每次仅在下游上一块写完后读取下一块上游数据，因此慢下游不会形成无界待写
+队列。端点连接数通过 `max_connections_per_endpoint` 调整。
+
+## YAML 配置
+
+`--config FILE` 启动服务，`--check-config FILE` 只加载和校验同一份配置，不绑定端口，也不探测上游。
+检查成功不代表端口可用或上游可达。参见[本地示例](../config/pulsegate.example.yaml)和[容器示例](../config/pulsegate.docker.yaml)。
+
+收到 `SIGHUP` 时，配置管理器在专用线程读取并校验候选配置，仅动态发布日志设置。
+监听地址、线程数、Session 限制、全局限流、上游和路由变化都需要重启。校验失败时保留旧快照。
+
+### 共享路由限流
+
+默认构建无需 Redis。用 `-DPULSEGATE_ENABLE_REDIS=ON` 编译后，在[配置](../config/pulsegate.redis.yaml)里指定 `redis.host` 并逐路由打开 `shared_rate_limit.enabled`。未编入支持时显式启用会被拒绝。关闭时不连 Redis。修改这些字段后需重启。
+
+`redis.port` 默认 6379，`max_pending` 默认每个进程 64 个在途检查，满时立即走故障策略。键由 `key_prefix`（默认 `pulsegate:quota:`）与路由名拼接。共享同一桶的实例必须使用相同前缀、路径和额度参数。速率和容量上限均为 10⁹，空桶补满时间至多 365 天。
+
+只适用于隔离网络中的单 Redis 服务，当前不支持 TLS、认证或集群重定向。每次检查使用独立 TCP 连接。见[双实例实验及回退](benchmarks/p5-redis-quota.md)。
+
+| 字段 | 默认值 | 含义 |
+| --- | --- | --- |
+| `enabled` | false | 是否启用异步配额检查 |
+| `requests_per_second` | 1 | 每秒补充的令牌数，必须为有限正数 |
+| `burst` | 1 | 令牌桶容量，至少为 1 |
+| `timeout_ms` | 50 | 单次检查期限，允许 1 至 86400000 毫秒 |
+| `failure_policy` | reject | 后端异常或超时时，reject 返回 503，local 沿用已通过的路由本地限流，要求已配置 `rate_limit` |
+
+路由层支持注入异步检查。全局和路由本地限流通过后，按稳定路由名（配置路由使用 `config:<path_prefix>`）检查共享额度，再调用代理。明确拒绝时返回 429 和向上取整的 `Retry-After`，不会触发降级。共享检查失败不退回本地令牌，也不重放扣减。降级期间各实例独立保护，不能保证全局配额。
+
+## 优雅停机
+
+收到 `SIGINT` 或 `SIGTERM` 后，PulseGate 进入 draining：先停止监听新连接，`/readyz` 改为
+`503 Service Unavailable`，既有 Keep-Alive 连接不会接收下一条请求；正在执行的 HTTP/代理事务则可在
+grace period 内完成。通过 `server.graceful_shutdown_ms` 设置排空时间，默认 15 秒。
+
+超过 grace period 仍未完成时，Server 会取消剩余 Session；这会级联取消其代理 Resolver、池 waiter 和
+上游 socket。注册表清空后才释放 `AsioRuntime` 的 work guard，让 `io_context` 自然退出，而不是提前调用
+`io_context.stop()`。
+
+可在空闲的 8080 端口上验证正常停机。
+
+```bash
+./build/debug/app/pulsegate --config config/pulsegate.example.yaml &
+server_pid=$!
+curl --noproxy '*' --retry 5 --retry-connrefused --fail http://127.0.0.1:8080/readyz
+kill -TERM "$server_pid"
+wait "$server_pid"
+echo "$?" # 预期 0
+```
+
+若要观察 deadline 的强制取消，可在配置中将 `graceful_shutdown_ms` 调小，并让上游响应延迟更久。
+
+## 日志与可观测性
+
+默认在请求完成时记录 access log。日志只保留请求 ID、方法、**不含 Query 的路径**、状态码、耗时、
+输入/输出字节数、选定的上游和传输结果 `outcome`；不会记录 Authorization、Cookie 或请求 Body。请求耗时使用
+`steady_clock`。`AsyncLogger` 按提交时的配置生成 JSON 或 `text`，由 spdlog 专用线程写出，队列默认最多 4096 条；
+队满时直接丢弃新日志，不阻塞 `io_context`，并增加 `pulsegate_logs_dropped_total`。SIGHUP 成功发布新的
+logging 快照后，新提交的日志使用新级别和格式，已入队的日志保持原格式。正常退出会等待写出队列内的日志，输出端持续阻塞可能延迟退出。
+
+`/metrics` 通过 prometheus-cpp core 输出 Prometheus 文本，不新增监听端口。连接池实际排队、TCP 新建连接和一次完整代理调用分别计时。复用连接不会增加建连样本，故障切换也只记一次代理总耗时。升级前请核对[指标映射和 PromQL 示例](metrics.md)，尤其是同名建连耗时指标的口径变化。
+
+指标标签只使用方法、状态类别、路由名、配置的上游端点和有限枚举。请求 ID、客户端地址、限流键与完整 URL 不进入标签。
+
+`pulsegate_proxy_body_frame_bytes` 统计当前等待写完的代理正文帧总字节数，
+`pulsegate_proxy_body_frame_peak_bytes` 记录进程启动以来的峰值。两个值都包含分块编码开销，
+不含响应头、结束帧、读缓冲或内核套接字缓冲。实测见 [P3 报告](benchmarks/p3-proxy-baseline.md)。

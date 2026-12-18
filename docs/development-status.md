@@ -2,29 +2,26 @@
 
 [故障复盘](incident-reviews.md)记录各阶段的故障现象和验证结果。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**P0 至 P4 已合入 main，P5 已在两个依赖分支完成本地验证。** [08A（#44）](https://github.com/Yjjvae/pulsegate/pull/44)、[08B（#45）](https://github.com/Yjjvae/pulsegate/pull/45)、[09（#46）](https://github.com/Yjjvae/pulsegate/pull/46)、[10（#47）](https://github.com/Yjjvae/pulsegate/pull/47) 已依次合并，[主线 CI](https://github.com/Yjjvae/pulsegate/actions/runs/49979662832) 对应 `fb9486e`。PR 09 开日志后的尾延迟仍待独立复核。这里的 PR 编号来自[重构计划](refactoring-plan.md)。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+## 主线状态
 
-保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
+P0 至 P5 已合入 `main`。P5 对应 [共享限流接口 #48](https://github.com/Yjjvae/pulsegate/pull/48) 和 [Redis + Lua #49](https://github.com/Yjjvae/pulsegate/pull/49)，合并提交分别为 `eb36ed3` 和 `ecbf83e`。尚未发布包含这些变化的新标签。升级前核对[配置迁移](config-migration.md)和[指标口径](metrics.md)。
 
-## 在新项目接手
+| 范围 | 合并记录 | 验证入口 |
+| --- | --- | --- |
+| P0–P2 基线、连接池、配置与缓存 | [#39](https://github.com/Yjjvae/pulsegate/pull/39)、[#40](https://github.com/Yjjvae/pulsegate/pull/40) | [P1 复测](benchmarks/p1-proxy-baseline.md)、[P2 对照](benchmarks/p2-proxy-baseline.md) |
+| P3 流式响应、DNS 与故障转移 | [#41](https://github.com/Yjjvae/pulsegate/pull/41)、[#42](https://github.com/Yjjvae/pulsegate/pull/42)、[#44](https://github.com/Yjjvae/pulsegate/pull/44)、[#45](https://github.com/Yjjvae/pulsegate/pull/45) | [慢客户端实验](benchmarks/p3-proxy-baseline.md) |
+| P4 日志与监控 | [#46](https://github.com/Yjjvae/pulsegate/pull/46)、[#47](https://github.com/Yjjvae/pulsegate/pull/47) | [日志开销](benchmarks/p4-logging.md)、[代理指标](benchmarks/p4-proxy-baseline.md) |
+| P5 共享路由配额 | [#48](https://github.com/Yjjvae/pulsegate/pull/48)、[#49](https://github.com/Yjjvae/pulsegate/pull/49) | [双网关与故障降级](benchmarks/p5-redis-quota.md) |
 
-Codex 选择 WSL Ubuntu 下的 `pulsegate`，直接使用原有 Git 工作树 `~/projects/cpp/pulsegate`。旧目录的历史测试残留已清理，远程计划以本仓库版本为准。下文路径相对 Git 根目录。
+待复核事项包括开启访问日志后的尾延迟和当前主线的单机发布与回退。D3 工具由[部署 PR #43](https://github.com/Yjjvae/pulsegate/pull/43)单独跟踪。远程验证按[部署计划](pulsegate-remote-plan.md)使用独立检出。P6 和 P7 尚未实施。
 
-```bash
-pwd -P
-git rev-parse --show-toplevel
-git status -sb
-git rev-parse HEAD
-cmake --preset debug
-cmake --build --preset debug --parallel 4
-ctest --preset debug --no-tests=error --output-on-failure \
-  -R 'HttpResponseParserTest|UpstreamPool(Policy)?Test|SingleSlotPoolTest|ReverseProxyTest|CircuitBreakerTest|AsyncHttpServerTest'
-```
+[文档整理 #51](https://github.com/Yjjvae/pulsegate/pull/51) 以 `ecbf83e` 为基线。默认 Debug 通过 161/161，启用 Redis 的 Debug 通过 162/162。按[联调步骤](development.md#本地联调)验证了两个上游轮流返回完整正文，默认和双网关 Compose 配置均通过校验。
 
-- 迁移时 HEAD 为 `47244f34d32a602fe860c4567d260c1bf42c9736`。只检出该提交会缺少本地 P0 与交接文件。先检查工作区，避免在未保存改动时直接切换分支或重置。
-- 迁移前已有修改包括 `.gitignore`、`benchmarks/README.md`。P0 报告、重构计划、`tools/benchmark_proxy.sh`、`tools/proxy_load.go`、`tools/proxy_load_test.go`、`tools/reproduce_proxy.py` 当时尚未提交。交接文档与代码修复分开管理，保留用户原有改动。
-- 迁移已验证 Debug 全量 **123/123**，当时定向集 **49/49**。Release 重新构建并运行六组诊断。ASan/UBSan 与 TSan 已分目录配置，迁移时未跑这两套测试。首次在新机器配置需要[构建依赖](dependencies.md)。
-- 旧路径的 15 个失效构建目录已删除。当前 Debug、Release、ASan、TSan、P0 Release 均指向新根。P0 缓存仍引用 `build/release/_deps/yaml_cpp-src`，该依赖已保留。其他预设按需重新配置。
+## 开发与复测
+
+从仓库根执行 `git status -sb` 和 `git rev-parse HEAD`，确认实际分支与版本。按[开发指南](development.md)构建并运行完整测试。主线变更以[变更记录](../CHANGELOG.md)为准。下文按[重构计划](refactoring-plan.md)编号保留各阶段现场，测试数量、工具路径和提交号均属于当时的环境。
+
+早期复测使用本地分支 `codex/proxy-p0-p2` 中的提交。该分支不随新克隆提供。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
 ## 重现与比较
 
@@ -90,7 +87,7 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 
 ## P2 · PR 05 可选示例（2026-12-14 本地验证）
 
-- [构建迁移](config-migration.md)和[示例验证](development.md#阶段-1同步-http-基线验收)说明新目标与路径。先加 CMake 断言，旧配置报出 1 个默认示例目标和 4 处源文件依赖。9 个源文件、头文件与测试原样迁入 examples。静态文件线程池随组件迁移，配置重载线程池保留。
+- [构建迁移](config-migration.md)和[示例验证](development.md#同步服务器与静态文件示例)说明新目标与路径。先加 CMake 断言，旧配置报出 1 个默认示例目标和 4 处源文件依赖。9 个源文件、头文件与测试原样迁入 examples。静态文件线程池随组件迁移，配置重载线程池保留。
 - 默认 Debug 132/132。单独的 build/examples 开启示例与警告即错误，Debug 全量 143/143，其中 examples 标签 11/11。ASan/UBSan、TSan 分别开启示例后全量各 143/143，验证后恢复两个预设的本地选项为 OFF。旧目录可能残留同步二进制，当前目标以 CMake 为准。
 - Release 关闭测试、开启示例，单独构建同步程序和静态文件库成功，未引入 GoogleTest。手动启动 Debug 同步程序，随机端口 GET /health 返回 200 及 `hello world\n`。CI 的 GCC 关闭示例，Clang、两套 Sanitizer 和 clang-tidy 开启示例，尚未运行远程 CI。
 - 另用只含 Dockerfile 编译阶段所复制的工程文件的临时目录，指定本地同版本 yaml-cpp 源码，默认 Release 构建成功。显式指定该 PULSEGATE_BIN 跑六组诊断，客户端状态与正文、上游连接数、访问日志状态与 outcome 均同 PR 04。
@@ -148,7 +145,6 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 - 基于 [PR 11（#48）](https://github.com/Yjjvae/pulsegate/pull/48) 的 `2c1c250`，分支 `codex/pr12-redis-quota`。先复现三组启动失败，再接入异步单次 EVAL。默认关闭，配置变更需重启。见[技术复盘](incident-reviews.md#pr-12)。
 - 默认 Debug 161/161。开启 Redis 的 Debug、ASan/UBSan、TSan 各 162/162，六组 Redis 集成场景在各构建下再连续通过三轮。Ubuntu 24.04、Boost 1.83 的 Release 也通过这六组。在线构建受 yaml-cpp 下载阻塞，容器实测复用固定版本依赖源码离线编译。
 - [双网关实验](benchmarks/p5-redis-quota.md)在 1.9535 秒内放行 7/40，另 33 次为 429。暂停和停止 Redis 时两种策略分别返回 503 和 200，普通代理与健康检查可用。恢复后两台挂起数均为零。
-- 前置合并后核对 PR 12 目标分支、差异和 CI。合并与发布另行决定。
 
 ## 合并验证与远端配合
 
@@ -160,4 +156,4 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
   ```
 
 - 远端已完成独立 Linux 检出、Debug、CTest 和 P0、P1 同机复测。WSL2 与原生 Linux 分表。P0 的短连接零成功仅是故障证据，P3 性能对照优先用正确的 P1，另留 P2 数据。
-- 重构侧负责默认配置、Dockerfile、Compose、CI 与测试工具。部署侧维护独立实例、版本清单和实验结果。等 P2 移除旧字段、实现配置检查后再固定部署模板；P4 指标稳定后再固定仪表盘和告警。P5 之后按需验证分布式功能。
+- 重构侧负责默认配置、Dockerfile、Compose、CI 与测试工具。部署侧维护独立实例、版本清单和实验结果。同一轮实验使用配套的二进制和配置，保留原始日志、指标和复测命令。

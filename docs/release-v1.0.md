@@ -1,14 +1,13 @@
-# v1.0 发布准备
+# v1.0.0 发布记录（历史存档）
 
-本文件定义 `v1.0.0` 发布前的验收范围、可复现命令和回滚路径。当前候选为
-`1.0.0-rc.1`；它可以用于测试和演示，但在本清单全部完成前不能创建 `v1.0.0` tag 或 GitHub Release。
+[发布标签 v1.0.0](https://github.com/Yjjvae/pulsegate/tree/v1.0.0) 指向 `6942bfe`。以下保留当时的候选验收清单与回退方案，复现时使用对应版本的独立检出。主线功能和升级要求见[变更记录](../CHANGELOG.md)与[迁移说明](config-migration.md)。
 
 ## 发布边界
 
 - 二进制和 `/api/version`：`1.0.0-rc.1`；正式 tag 后改为 `1.0.0`；
 - CMake 包版本：`1.0.0`；
 - 基础镜像：Ubuntu `24.04`。正式镜像发布时必须记录实际 image digest；
-- 支持范围与明确限制见 [README](../README.md) 和 [CHANGELOG](../CHANGELOG.md)。
+- 支持范围与明确限制见 [该版本 README](https://github.com/Yjjvae/pulsegate/blob/v1.0.0/README.md) 和 [CHANGELOG](../CHANGELOG.md)。
 
 ## 候选验收
 
@@ -58,7 +57,7 @@ docker compose down --volumes
 [v1.0.0-rc.1 `/healthz` 候选基线](benchmarks/v1.0.0-rc.1-healthz-baseline.md) 和
 [v0.9.3 `/healthz` 基线](benchmarks/v0.9.3-healthz-baseline.md)。
 
-## 正式发布步骤
+## 当时的发布步骤
 
 1. 确认候选 PR 已合并，且 `main` 的最新 CI 全绿；
 2. 将 `kVersion` 从 `1.0.0-rc.1` 改为 `1.0.0`，更新 changelog 的发布日期与候选验收记录；
@@ -68,7 +67,7 @@ docker compose down --volumes
 5. 用独立目录或主机拉取 tag，重复 Release 构建、`--version`、Compose smoke 和 `/api/version` 验证；
 6. 将 Release URL、tag SHA、镜像 digest 和验收结果补充到工作日志。
 
-## 回滚
+## 当时的回滚方案
 
 - 若候选 CI 或部署验收失败：不创建 tag；修复在新的 `fix/` 分支和 PR 中完成；
 - 若已发布镜像异常：停止推广该 digest，重新部署上一稳定版本 `v0.8.2` 对应镜像/二进制，并保留日志与指标；
