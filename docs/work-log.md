@@ -517,7 +517,7 @@
 
 - 阶段 5 将把同步 `RequestHandler` 升级为 async Router，并为静态资源引入受限的专用
   blocking pool；
-- raw epoll 是可选面试实验，保持与主 Boost.Asio 工程分离。
+- raw epoll 是可选网络实验，保持与主 Boost.Asio 工程分离。
 
 ## 2026-08-10
 

@@ -1,6 +1,6 @@
 # PulseGate 开发交接
 
-[面试故障复盘](interview-fixes.md)保留了 P1 至 P5 的失败现场和追问。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
+[故障复盘](incident-reviews.md)记录各阶段的故障现象和验证结果。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
 **P0 至 P4 已合入 main，P5 已在两个依赖分支完成本地验证。** [08A（#44）](https://github.com/Yjjvae/pulsegate/pull/44)、[08B（#45）](https://github.com/Yjjvae/pulsegate/pull/45)、[09（#46）](https://github.com/Yjjvae/pulsegate/pull/46)、[10（#47）](https://github.com/Yjjvae/pulsegate/pull/47) 已依次合并，[主线 CI](https://github.com/Yjjvae/pulsegate/actions/runs/49979662832) 对应 `fb9486e`。PR 09 开日志后的尾延迟仍待独立复核。这里的 PR 编号来自[重构计划](refactoring-plan.md)。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
 
@@ -21,8 +21,8 @@ ctest --preset debug --no-tests=error --output-on-failure \
   -R 'HttpResponseParserTest|UpstreamPool(Policy)?Test|SingleSlotPoolTest|ReverseProxyTest|CircuitBreakerTest|AsyncHttpServerTest'
 ```
 
-- 迁移时 HEAD 为 `47244f34d32a602fe860c4567d260c1bf42c9736`，分支 `docs/add-interview-demo-guide`。只检出该提交会缺少本地 P0 与交接文件。先检查工作区，避免在未保存改动时直接切换分支或重置。
-- 迁移前已有修改包括 `.gitignore`、`docs/interview-demo.md`、`benchmarks/README.md`。P0 报告、重构计划、`tools/benchmark_proxy.sh`、`tools/proxy_load.go`、`tools/proxy_load_test.go`、`tools/reproduce_proxy.py` 当时尚未提交。交接文档与代码修复分开管理，保留用户原有改动。
+- 迁移时 HEAD 为 `47244f34d32a602fe860c4567d260c1bf42c9736`。只检出该提交会缺少本地 P0 与交接文件。先检查工作区，避免在未保存改动时直接切换分支或重置。
+- 迁移前已有修改包括 `.gitignore`、`benchmarks/README.md`。P0 报告、重构计划、`tools/benchmark_proxy.sh`、`tools/proxy_load.go`、`tools/proxy_load_test.go`、`tools/reproduce_proxy.py` 当时尚未提交。交接文档与代码修复分开管理，保留用户原有改动。
 - 迁移已验证 Debug 全量 **123/123**，当时定向集 **49/49**。Release 重新构建并运行六组诊断。ASan/UBSan 与 TSan 已分目录配置，迁移时未跑这两套测试。首次在新机器配置需要[构建依赖](dependencies.md)。
 - 旧路径的 15 个失效构建目录已删除。当前 Debug、Release、ASan、TSan、P0 Release 均指向新根。P0 缓存仍引用 `build/release/_deps/yaml_cpp-src`，该依赖已保留。其他预设按需重新配置。
 
@@ -86,7 +86,7 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 - [配置迁移](config-migration.md)列出全部旧参数、三个废弃字段、默认值和回退方式。默认配置与 YAML 共用校验及唯一装配函数，检查模式在装配前退出。仅日志支持 SIGHUP 动态发布。压测脚本本来就用 YAML 启动，保留工具版本，未改 P0 或 P1 数据。
 - 先加测试。旧实现的两项配置单测和 CLI 测试失败，原因包括废弃字段被接受、配置上限超过解析器、全局限流无效和缺少检查模式。修复后 `ctest --preset debug -R 'Config(Cli|Loader|Manager)Test' --repeat until-fail:10` 通过 60/60。Debug、ASan/UBSan、TSan 全量各 143/143。CLI 测试覆盖已占用端口、上游零连接、不同来源 IP、转发原路径与查询串、连续重载和 SIGTERM 停机。
 - Release SHA-256 为 `1f037cca37e0a346b600891a551eb428a022d6a7d82a945167991bf39bafddfe`。显式指定当前二进制复测六组诊断，close 和 reuse 分别用 4 和 1 条连接，完整 503 和截断归因与 P1 一致。P0、P1 保存的各 24 份压测 YAML 均通过检查。完整 P2 性能复测留到 PR 06 后。
-- 本机 Docker 未安装 Buildx，mock 镜像改为分步复制和设置 0555 权限。独立项目使用回环随机端口验证容器配置，旧演示停 A 后出现 502。将演示中缺失服务名的 DNS 回退限制在容器内，外部域名需移除此覆盖。最终日志确认前四次 A、B、A、B，停 A 后等待 8 秒，随后 8 次均为 B 的完整 200。临时容器与网络已清理。过程见[面试复盘](interview-fixes.md)。此处没有修改网关的探测调度器。
+- 本机 Docker 未安装 Buildx，mock 镜像改为分步复制和设置 0555 权限。独立项目使用回环随机端口验证容器配置，旧演示停 A 后出现 502。将演示中缺失服务名的 DNS 回退限制在容器内，外部域名需移除此覆盖。最终日志确认前四次 A、B、A、B，停 A 后等待 8 秒，随后 8 次均为 B 的完整 200。临时容器与网络已清理。过程见[技术复盘](incident-reviews.md)。此处没有修改网关的探测调度器。
 
 ## P2 · PR 05 可选示例（2026-12-14 本地验证）
 
@@ -98,7 +98,7 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 
 ## P2 · PR 06 移除响应缓存（2026-12-15 本地验证）
 
-- 在 `28fe95e` 上先补测试，7 项定向 CTest 在旧实现失败。旧路由会复用第一次 GET 的结果，日志和指标仍带缓存字段，旧 CLI 还建议迁往缓存 YAML。现在启动和检查都拒绝旧字段，上一版示例准确报出 `routes[1].cache`。迁移后同一 URL 连续收到上游生成的 1、2。见[迁移说明](config-migration.md#pr-06-移除响应缓存)及[面试复盘](interview-fixes.md)。
+- 在 `28fe95e` 上先补测试，7 项定向 CTest 在旧实现失败。旧路由会复用第一次 GET 的结果，日志和指标仍带缓存字段，旧 CLI 还建议迁往缓存 YAML。现在启动和检查都拒绝旧字段，上一版示例准确报出 `routes[1].cache`。迁移后同一 URL 连续收到上游生成的 1、2。见[迁移说明](config-migration.md#pr-06-移除响应缓存)及[技术复盘](incident-reviews.md)。
 - 删除 ResponseCache、路由缓存分支、请求上下文缓存状态和两组指标。普通代理请求走 forward，HEAD 仍走 execute。两条路径都过滤上游 X-Cache，标准 Cache-Control 仍保留。P3 还需处理解析器累积正文的内存问题。
 - 默认 Debug、ASan/UBSan、TSan 各 129/129，示例开启的 Debug 140/140。相比 PR 05 移除 6 项缓存专属测试，增加 3 项配置、日志和 HEAD 测试，并改写路由和代理用例。8 项定向测试重复 10 次通过 80/80。
 - Release 显式指定当前 PULSEGATE_BIN，六组诊断保留 P1 的复用与失败归因，P0、P1 的 48 份试验 YAML 均通过检查。独立 Compose 项目连续请求 /api/item，前四次 A、B、A、B，停 A 等 8 秒后八次均为 B 的完整 200。验证无 X-Cache、缓存日志字段及缓存指标后清理临时容器和网络。未执行远端部署或远程 CI。
@@ -106,7 +106,7 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 
 ## P3 · PR 07 和 PR 08 有界响应转发（2026-12-15 本地验证）
 
-- 基于 `cbab14f`，本次验证使用工作区改动。先复现四个失败，分别为大 chunk 的部分正文无法消费、累计超限要等数据到齐、204 和 304 多发分块编码、事务总期限不能唤醒下游写操作。配置和在途指标也先用失败测试确认旧行为。详细过程见[面试复盘](interview-fixes.md)。
+- 基于 `cbab14f`，本次验证使用工作区改动。先复现四个失败，分别为大 chunk 的部分正文无法消费、累计超限要等数据到齐、204 和 304 多发分块编码、事务总期限不能唤醒下游写操作。配置和在途指标也先用失败测试确认旧行为。详细过程见[技术复盘](incident-reviews.md)。
 - PR 07 增加 `HttpResponseParser::next`，将最终响应头、正文片段、消息结束分开。独立统计累计解码量，分段处理 chunk 正文及其 CRLF。兼容的 `parse` 仍可收集完整正文。定长、单个大 chunk、EOF 三种 1 MiB 正文均通过 1 KiB 窗口校验。
 - PR 08 合并代理路径，默认每次最多读 8 KiB。等待下游写完才继续读，HEAD、204、304 不发送任何正文帧。请求体仍有界完整读入。没有引入额外写队列或高低水位机制。
 - 新增 `upstreams[].downstream_write_timeout_ms`，默认 5000 毫秒，修改需重启。单次写或总期限在写入中到期时记录 `downstream_timeout` 并丢弃租约，上游健康与熔断均按中性结算。客户端主动断开及两种超时都用单槽池验证后续请求。进程用例在首字节后发送 SIGTERM，确认宽限期后两端关闭。
@@ -116,7 +116,7 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 ## PR 08A · DNS 等待期限（2026-12-16 本地验证）
 
 - 起点为 `main` 的 `1057242`。此前计划 PR 01 至 05 合入 [#39](https://github.com/Yjjvae/pulsegate/pull/39)，PR 06 至 08 分别合入 [#40](https://github.com/Yjjvae/pulsegate/pull/40)、[#41](https://github.com/Yjjvae/pulsegate/pull/41)、[#42](https://github.com/Yjjvae/pulsegate/pull/42)。
-- 旧实现两项失败测试均在等待 1 秒后仍未完成 100 毫秒期限的动作。现在 DNS 完成和取消在调用方 strand 上竞争一次唤醒，代理、探测可以在系统解析返回前释放资源。后台解析仍可能占用线程。见[复盘](interview-fixes.md#pr-08a)。
+- 旧实现两项失败测试均在等待 1 秒后仍未完成 100 毫秒期限的动作。现在 DNS 完成和取消在调用方 strand 上竞争一次唤醒，代理、探测可以在系统解析返回前释放资源。后台解析仍可能占用线程。见[复盘](incident-reviews.md#pr-08a)。
 - Linux 本地 Debug、ASan/UBSan、TSan 各 142/142。定向复测用 `ctest --preset debug -R DnsDeadlineTest --repeat until-fail:20 --output-on-failure --no-tests=error`，五项各 20 次通过。未改配置、添加自动重试或部署到云端。
 - 本机 Docker 对照中，给失败的 upstream-a 系统解析增加 5.5 秒延迟，P3 的 504 用时 5.502 秒，修复后 2.001 秒，之后 B 连续 16 次完整 200。故障初期复用失效连接产生的 502 仍需单独处理。
 
@@ -124,28 +124,28 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 
 - 基于 PR 08A 的 `c9cffc1`。原版本在首批五项测试中有四项失败。补上 GET、HEAD 发头前的一次切换，独立结算两端状态，共享总期限及全局准入。没有备用端点时保留首次传输错误。
 - Debug、ASan/UBSan、TSan 各 149/149。七项切换测试在 Debug 下各重复 20 次通过。复测用 `ctest --preset debug -R Failover --repeat until-fail:20 --output-on-failure --no-tests=error`。并发测试先等访问日志再核对指标。
-- 本地 Docker 停 A 后，普通场景 15 次、慢 DNS 场景 19 次均由 B 返回完整 200。调整 Compose 冒烟，在停机中、停止后立即、等待健康检查后检查状态及完整正文。本地执行的 56 次业务请求均为完整 200，该轮验证仅在本地执行。见[复盘](interview-fixes.md#pr-08b)。
+- 本地 Docker 停 A 后，普通场景 15 次、慢 DNS 场景 19 次均由 B 返回完整 200。调整 Compose 冒烟，在停机中、停止后立即、等待健康检查后检查状态及完整正文。本地执行的 56 次业务请求均为完整 200，该轮验证仅在本地执行。见[复盘](incident-reviews.md#pr-08b)。
 
 ## P4 · PR 09 访问日志（2026-12-16 本地验证）
 
 - 以 PR 08B 的 `b04b6be` 为起点。先补三项测试，旧版五项日志测试中两项失败。直接调用会保留查询参数，热更新还会改变排队记录的格式。现在按提交时配置过滤和格式化，spdlog 独立线程池负责排队和写出。队满丢新，保留每次提交的返回值和现有指标。
 - Debug、ASan/UBSan、TSan 各 152/152。用 `ctest --preset debug -R 'AsyncLoggerTest|ConfigCliTest' --repeat until-fail:20 --output-on-failure --no-tests=error` 复测 120/120。Go 工具单测通过。Release 复跑六组代理诊断，本地 Compose 停 A 的 56 次业务请求均返回完整 200，已清理演练容器和网络。
-- 见[访问日志性能对照](benchmarks/p4-logging.md)及[慢输出复盘](interview-fixes.md#pr-09)。开启日志的 4 KiB 复用对照中，四轮 P99 的均值增加约 8.19 ms。合并前仍建议在独立机器复核。
+- 见[访问日志性能对照](benchmarks/p4-logging.md)及[慢输出复盘](incident-reviews.md#pr-09)。开启日志的 4 KiB 复用对照中，四轮 P99 的均值增加约 8.19 ms。合并前仍建议在独立机器复核。
 
 ## P4 · PR 10 代理指标（2026-12-17）
 
 - 基于 PR 09 的 `cc1cebc`，实现提交 `9b35c95`。先补的三个回环测试均在旧实现失败。现在计量真实入队、TCP 新建连接和整个代理调用。prometheus-cpp core 统一输出限流、就绪状态与原有指标。升级时按[迁移表](metrics.md)区分建连直方图的新旧数据。
-- Debug、ASan/UBSan、TSan 各 155/155。16 项定向测试各重复 10 次通过。单槽回环后端验证 16 次代理请求、15 次等待、一次业务建连，独立解析器并发抓取 60 次。Compose 停上游冒烟 56 次完整 200，A 和 B 各一次成功建连，等待人数归零。见[面试复盘](interview-fixes.md#pr-10)。
+- Debug、ASan/UBSan、TSan 各 155/155。16 项定向测试各重复 10 次通过。单槽回环后端验证 16 次代理请求、15 次等待、一次业务建连，独立解析器并发抓取 60 次。Compose 停上游冒烟 56 次完整 200，A 和 B 各一次成功建连，等待人数归零。见[技术复盘](incident-reviews.md#pr-10)。
 - [P4 代理报告](benchmarks/p4-proxy-baseline.md)记录新旧版本构建、镜像、交替对照和完整基线。24 轮代理获得 393,423 个完整 200。1 MiB 复用吞吐低于 P3 历史记录，同机交替运行原版 P3 与 P4 分别为 103.74 和 104.49 请求/秒。没有改动远程部署。
 
 ## P5 · PR 11 共享路由限流接口
 
-- 起点 `fb9486e`。旧版测试复现了显式启用共享限流被静默忽略。新增 `routes[].shared_rate_limit`，默认关闭，属于静态配置。PR 11 的 CLI 未编入共享后端，检查和启动均拒绝启用。路由测试注入异步检查，验证本地拒绝优先、配额耗尽 429、异常 503、本地降级和调用方取消。见[复盘](interview-fixes.md#pr-11)。
+- 起点 `fb9486e`。旧版测试复现了显式启用共享限流被静默忽略。新增 `routes[].shared_rate_limit`，默认关闭，属于静态配置。PR 11 的 CLI 未编入共享后端，检查和启动均拒绝启用。路由测试注入异步检查，验证本地拒绝优先、配额耗尽 429、异常 503、本地降级和调用方取消。见[复盘](incident-reviews.md#pr-11)。
 - Debug、ASan/UBSan、TSan 各 161/161。用 `ctest --preset debug -R 'SharedLimit|ConfigManagerTest|ConfigCliTest' --repeat until-fail:20 --output-on-failure` 复测 160/160。当前 Debug 检查 227 份历史压测 YAML，通过六组回环诊断。未运行跨实例实验。
 
 ## P5 · [PR 12（#49）](https://github.com/Yjjvae/pulsegate/pull/49) Redis + Lua
 
-- 基于 [PR 11（#48）](https://github.com/Yjjvae/pulsegate/pull/48) 的 `2c1c250`，分支 `codex/pr12-redis-quota`。先复现三组启动失败，再接入异步单次 EVAL。默认关闭，配置变更需重启。见[面试复盘](interview-fixes.md#pr-12)。
+- 基于 [PR 11（#48）](https://github.com/Yjjvae/pulsegate/pull/48) 的 `2c1c250`，分支 `codex/pr12-redis-quota`。先复现三组启动失败，再接入异步单次 EVAL。默认关闭，配置变更需重启。见[技术复盘](incident-reviews.md#pr-12)。
 - 默认 Debug 161/161。开启 Redis 的 Debug、ASan/UBSan、TSan 各 162/162，六组 Redis 集成场景在各构建下再连续通过三轮。Ubuntu 24.04、Boost 1.83 的 Release 也通过这六组。在线构建受 yaml-cpp 下载阻塞，容器实测复用固定版本依赖源码离线编译。
 - [双网关实验](benchmarks/p5-redis-quota.md)在 1.9535 秒内放行 7/40，另 33 次为 429。暂停和停止 Redis 时两种策略分别返回 503 和 200，普通代理与健康检查可用。恢复后两台挂起数均为零。
 - 前置合并后核对 PR 12 目标分支、差异和 CI。合并与发布另行决定。
