@@ -143,7 +143,7 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 - 起点 `fb9486e`。旧版测试复现了显式启用共享限流被静默忽略。新增 `routes[].shared_rate_limit`，默认关闭，属于静态配置。PR 11 的 CLI 未编入共享后端，检查和启动均拒绝启用。路由测试注入异步检查，验证本地拒绝优先、配额耗尽 429、异常 503、本地降级和调用方取消。见[复盘](interview-fixes.md#pr-11)。
 - Debug、ASan/UBSan、TSan 各 161/161。用 `ctest --preset debug -R 'SharedLimit|ConfigManagerTest|ConfigCliTest' --repeat until-fail:20 --output-on-failure` 复测 160/160。当前 Debug 检查 227 份历史压测 YAML，通过六组回环诊断。未运行跨实例实验。
 
-## P5 · PR 12 Redis + Lua
+## P5 · [PR 12（#49）](https://github.com/Yjjvae/pulsegate/pull/49) Redis + Lua
 
 - 基于 [PR 11（#48）](https://github.com/Yjjvae/pulsegate/pull/48) 的 `2c1c250`，分支 `codex/pr12-redis-quota`。先复现三组启动失败，再接入异步单次 EVAL。默认关闭，配置变更需重启。见[面试复盘](interview-fixes.md#pr-12)。
 - 默认 Debug 161/161。开启 Redis 的 Debug、ASan/UBSan、TSan 各 162/162，六组 Redis 集成场景在各构建下再连续通过三轮。Ubuntu 24.04、Boost 1.83 的 Release 也通过这六组。在线构建受 yaml-cpp 下载阻塞，容器实测复用固定版本依赖源码离线编译。
