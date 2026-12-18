@@ -24,8 +24,9 @@ COPY include ./include
 COPY src ./src
 COPY app ./app
 
-RUN cmake --preset release \
-    && cmake --build --preset release --parallel
+ARG PULSEGATE_ENABLE_REDIS=OFF
+RUN cmake --preset release -DPULSEGATE_ENABLE_REDIS=${PULSEGATE_ENABLE_REDIS} \
+    && cmake --build --preset release --parallel 3
 
 FROM ubuntu:24.04 AS runtime
 

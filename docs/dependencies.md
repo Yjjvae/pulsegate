@@ -63,3 +63,7 @@ cmake --preset debug | grep 'PulseGate dependency'
 当需要锁定更多二进制依赖、支持多平台或建立公司级缓存时，可以评估 Conan 或 vcpkg。迁移前必须新增 ADR，
 说明选择原因、lockfile/registry 策略、许可证/SBOM 流程和从现有 FetchContent 的迁移计划；完成迁移后删除旧来源，
 不要让两套依赖解析并存。
+
+## 可选 Redis 共享配额
+
+`PULSEGATE_ENABLE_REDIS` 默认 OFF。开启时沿用 Boost.Asio，专用 RESP2 客户端只发送单键 EVAL 并读取有长度上限的整数回复，无新增链接库。开启测试还需要 PATH 中可用的 `redis-server`，可通过 CMake 的 `REDIS_SERVER` 指定程序路径。测试会启动独立回环实例，不连接已有数据库。CI 使用 Ubuntu 24.04 的系统包。[双网关环境](../compose.redis.yaml)按镜像摘要固定 Redis 7.4 Alpine，服务不打入网关镜像。升级时复测命令超时、取消、时间精度和跨实例原子扣减。

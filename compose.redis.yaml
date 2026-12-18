@@ -1,0 +1,32 @@
+name: pulsegate-quota
+
+x-gateway: &gateway
+  build:
+    context: .
+    target: runtime
+    args: {PULSEGATE_ENABLE_REDIS: "ON"}
+  ports: ["127.0.0.1::8080"]
+  volumes:
+    - ./config/pulsegate.redis.yaml:/etc/pulsegate/config.yaml:ro
+  dns: ["127.0.0.1"]
+  depends_on:
+    upstream-a: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  init: true
+  read_only: true
+  stop_grace_period: 20s
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  gateway-a: *gateway
+  gateway-b: *gateway
+  upstream-a:
+    extends: {file: compose.yaml, service: upstream-a}
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 1s
+      retries: 10

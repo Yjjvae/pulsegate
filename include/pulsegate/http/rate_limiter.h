@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -43,6 +44,8 @@ struct RateLimitConfig {
     std::size_t max_keys{10'000};
     std::chrono::milliseconds idle_ttl{std::chrono::minutes(10)};
 };
+
+struct SharedQuotaBusy : std::exception {};
 
 enum class SharedFailurePolicy { Reject, Local };
 

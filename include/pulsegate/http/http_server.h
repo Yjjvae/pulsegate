@@ -74,6 +74,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
     SessionState state_{SessionState::Created};
     StopReason stop_reason_{StopReason::None};
     bool reading_{false};
+    net::asio::cancellation_signal quota_cancel_;
     bool served_request_{false};
     bool close_recorded_{false};
     std::size_t response_bytes_{0};

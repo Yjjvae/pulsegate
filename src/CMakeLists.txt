@@ -113,3 +113,8 @@ target_link_libraries(
     spdlog::spdlog
     prometheus-cpp::core
 )
+
+if(PULSEGATE_ENABLE_REDIS)
+  target_sources(pulsegate_http PRIVATE http/redis_quota.cpp)
+  target_compile_definitions(pulsegate_http PUBLIC PULSEGATE_ENABLE_REDIS=1)
+endif()

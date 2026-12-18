@@ -27,7 +27,7 @@ routes:
       requests_per_second: 1000
       burst: 200
       per_client: false
-    # This build has no shared quota provider. Keep disabled.
+    # Requires PULSEGATE_ENABLE_REDIS and redis.host. See pulsegate.redis.yaml.
     shared_rate_limit:
       enabled: false
       requests_per_second: 500

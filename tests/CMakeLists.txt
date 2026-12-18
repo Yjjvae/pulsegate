@@ -86,3 +86,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(pulsegate_dns_tests PRIVATE "LINKER:--wrap=getaddrinfo")
   gtest_discover_tests(pulsegate_dns_tests DISCOVERY_MODE PRE_TEST PROPERTIES TIMEOUT 15)
 endif()
+
+if(PULSEGATE_ENABLE_REDIS)
+  find_program(REDIS_SERVER redis-server REQUIRED)
+  add_test(NAME RedisQuotaTest COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/redis_quota_test.py"
+    "$<TARGET_FILE:pulsegate>" "${REDIS_SERVER}")
+  set_tests_properties(RedisQuotaTest PROPERTIES TIMEOUT 40)
+endif()

@@ -7,7 +7,7 @@
 
 ### Added
 
-- 路由支持注入异步共享配额检查。新增 `routes[].shared_rate_limit`，默认关闭。当前程序没有 Redis 后端，显式启用将拒绝启动。
+- 路由支持注入异步共享配额检查。新增 `routes[].shared_rate_limit`，默认关闭。可选编译 Redis + Lua 共享令牌桶，支持超时、挂起上限、本地降级与独立指标。新增双网关 Compose 验证。
 
 ### Fixed
 

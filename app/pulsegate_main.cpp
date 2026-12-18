@@ -19,6 +19,7 @@
 #include "pulsegate/http/config.h"
 #include "pulsegate/http/health_checker.h"
 #include "pulsegate/http/http_server.h"
+#include "pulsegate/http/redis_quota.h"
 #include "pulsegate/http/reverse_proxy.h"
 #include "pulsegate/runtime/asio_runtime.h"
 
@@ -120,12 +121,24 @@ int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path
         health_checkers.push_back(std::move(checker));
         proxies.emplace(upstream.name, std::move(proxy));
     }
+    auto observability = std::make_shared<pulsegate::http::Observability>(
+        pulsegate::http::LoggerConfig{.level = pulsegate::http::parseLogLevel(loaded.logging.level),
+                                      .json = loaded.logging.format == "json"});
+    decltype(pulsegate::http::Route::shared_check) shared_check;
+#ifdef PULSEGATE_ENABLE_REDIS
+    if (loaded.redis) {
+        auto quota = std::make_shared<pulsegate::http::RedisQuota>(*loaded.redis, observability);
+        shared_check = [quota](std::string id, pulsegate::http::SharedRateLimitConfig limit) {
+            return quota->check(std::move(id), limit);
+        };
+    }
+#endif
     for (const auto& route : loaded.routes) {
         const auto found = proxies.find(route.upstream);
         if (found == proxies.end()) {
             throw std::logic_error("validated route references missing upstream");
         }
-        const auto add = [&router, &route,
+        const auto add = [&router, &route, &shared_check,
                           proxy = found->second](pulsegate::http::HttpMethod method) {
             router->add(
                 pulsegate::http::Route{
@@ -138,7 +151,8 @@ int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path
                         -> pulsegate::net::Awaitable<pulsegate::http::HttpResponse> {
                         co_return co_await proxy(context, std::move(request));
                     },
-                    .shared_rate_limit = route.shared_rate_limit},
+                    .shared_rate_limit = route.shared_rate_limit,
+                    .shared_check = shared_check},
                 route.rate_limit);
         };
         add(pulsegate::http::HttpMethod::Get);
@@ -150,9 +164,6 @@ int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path
     const pulsegate::net::ListenConfig listen{
         .host = loaded.server.listen_host,
         .port = static_cast<std::uint16_t>(loaded.server.listen_port)};
-    auto observability = std::make_shared<pulsegate::http::Observability>(
-        pulsegate::http::LoggerConfig{.level = pulsegate::http::parseLogLevel(loaded.logging.level),
-                                      .json = loaded.logging.format == "json"});
     pulsegate::http::HttpServer server(runtime.context(), listen,
                                        pulsegate::http::RouterConfig{std::move(router)},
                                        sessionLimitsFromConfig(loaded.server), observability);

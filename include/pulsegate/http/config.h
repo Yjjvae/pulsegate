@@ -59,7 +59,16 @@ struct LoggingConfig {
     std::string format{"text"};
 };
 
+struct RedisConfig {
+    std::string host;
+    unsigned port{6379};
+    std::size_t max_pending{64};
+    std::string key_prefix{"pulsegate:quota:"};
+    bool operator==(const RedisConfig&) const = default;
+};
+
 struct Config {
+    std::optional<RedisConfig> redis{};
     ServerConfig server;
     std::optional<RateLimitConfig> global_rate_limit;
     std::vector<RouteConfig> routes;
