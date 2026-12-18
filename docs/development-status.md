@@ -13,7 +13,7 @@ P0 至 P5 已合入 `main`。P5 对应 [共享限流接口 #48](https://github.c
 | P4 日志与监控 | [#46](https://github.com/Yjjvae/pulsegate/pull/46)、[#47](https://github.com/Yjjvae/pulsegate/pull/47) | [日志开销](benchmarks/p4-logging.md)、[代理指标](benchmarks/p4-proxy-baseline.md) |
 | P5 共享路由配额 | [#48](https://github.com/Yjjvae/pulsegate/pull/48)、[#49](https://github.com/Yjjvae/pulsegate/pull/49) | [双网关与故障降级](benchmarks/p5-redis-quota.md) |
 
-待复核事项包括开启访问日志后的尾延迟和当前主线的单机发布与回退。D3 工具由[部署 PR #43](https://github.com/Yjjvae/pulsegate/pull/43)单独跟踪。[D3 演练记录](pulsegate-remote-plan.md#d3)覆盖 P3 镜像和 08B 故障复测，P5 的 Redis 双网关实验使用独立编排。远程验证按[部署计划](pulsegate-remote-plan.md)使用独立检出。P6 和 P7 尚未实施。
+待复核开启访问日志后的尾延迟。主线 `7208b23` 已完成单机发布、回退和[监控与双网关复测](pulsegate-remote-plan.md#d4)。D3 工具由[部署 PR #43](https://github.com/Yjjvae/pulsegate/pull/43)单独跟踪。[D3 演练记录](pulsegate-remote-plan.md#d3)覆盖 P3 镜像和 08B 故障复测，P5 的 Redis 双网关实验使用独立编排。远程验证按[部署计划](pulsegate-remote-plan.md)使用独立检出。P6 和 P7 尚未实施。
 
 [文档整理 #51](https://github.com/Yjjvae/pulsegate/pull/51) 以 `ecbf83e` 为基线。默认 Debug 通过 161/161，启用 Redis 的 Debug 通过 162/162。按[联调步骤](development.md#本地联调)验证了两个上游轮流返回完整正文，默认和双网关 Compose 配置均通过校验。
 
