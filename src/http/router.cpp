@@ -1,10 +1,15 @@
 #include "pulsegate/http/router.h"
 
 #include <algorithm>
+#include <boost/asio/experimental/awaitable_operators.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/this_coro.hpp>
+#include <cmath>
 #include <exception>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 
 namespace pulsegate::http {
 namespace {
@@ -29,6 +34,31 @@ std::string methodName(HttpMethod method) {
     return "UNKNOWN";
 }
 
+// Convert provider errors into a completed result so operator|| cancels the
+// timer immediately. It otherwise waits for the first successful operation.
+net::Awaitable<std::optional<RateLimitDecision>> checkShared(const Route& route) {
+    try {
+        co_return co_await route.shared_check(route.name, route.shared_rate_limit);
+    } catch (const std::exception&) {
+        co_return std::nullopt;
+    }
+}
+
+net::Awaitable<std::optional<RateLimitDecision>> checkWithTimeout(const Route& route) {
+    using namespace net::asio::experimental::awaitable_operators;
+    net::asio::steady_timer timer(co_await net::asio::this_coro::executor,
+                                  route.shared_rate_limit.timeout);
+    auto result = co_await (checkShared(route) || timer.async_wait(net::use_awaitable));
+    const auto cancellation = co_await net::asio::this_coro::cancellation_state;
+    if (cancellation.cancelled() != net::asio::cancellation_type::none) {
+        throw boost::system::system_error(net::asio::error::operation_aborted);
+    }
+    if (result.index() != 0 || std::chrono::steady_clock::now() >= timer.expiry()) {
+        co_return std::nullopt;
+    }
+    co_return std::get<0>(result);
+}
+
 }  // namespace
 
 Router::Router(std::optional<RateLimitConfig> global_rate_limit)
@@ -42,6 +72,16 @@ void Router::add(Route route, std::optional<RateLimitConfig> rate_limit) {
         !route.handler) {
         throw std::invalid_argument("route requires an absolute pattern, name, and handler");
     }
+    const auto& shared = route.shared_rate_limit;
+    if (shared.enabled) {
+        if (!route.shared_check) throw std::invalid_argument("shared limiter requires a provider");
+        if (shared.failure_policy == SharedFailurePolicy::Local && !rate_limit)
+            throw std::invalid_argument("local fallback requires route rate_limit");
+        if (!std::isfinite(shared.requests_per_second) || shared.requests_per_second <= 0 ||
+            !std::isfinite(shared.burst) || shared.burst < 1 || shared.timeout.count() <= 0 ||
+            shared.timeout > std::chrono::hours(24))
+            throw std::invalid_argument("invalid shared rate limit settings");
+    }
     std::scoped_lock lock(update_mutex_);
     auto current = routes_.load(std::memory_order_acquire);
     auto updated = std::make_shared<Routes>(*current);
@@ -49,9 +89,10 @@ void Router::add(Route route, std::optional<RateLimitConfig> rate_limit) {
     auto updated_limiters = std::make_shared<RouteLimiters>(*current_limiters);
     if (rate_limit) (*updated_limiters)[route.name] = std::make_shared<RateLimiter>(*rate_limit);
     updated->push_back(std::move(route));
-    routes_.store(std::const_pointer_cast<const Routes>(updated), std::memory_order_release);
+    // Publish the local protection before a route can depend on it for fallback.
     route_limiters_.store(std::const_pointer_cast<const RouteLimiters>(updated_limiters),
                           std::memory_order_release);
+    routes_.store(std::const_pointer_cast<const Routes>(updated), std::memory_order_release);
 }
 
 void Router::setObservability(std::shared_ptr<Observability> observability) {
@@ -138,8 +179,17 @@ net::Awaitable<HttpResponse> Router::handle(RequestContext& context, HttpRequest
                                                decision->key_capacity_exhausted);
             }
         }
+        if (allowed && iterator->shared_rate_limit.enabled) {
+            decision = co_await checkWithTimeout(*iterator);
+            // A local fallback has already paid for admission. Never charge twice.
+            allowed =
+                decision ? decision->allowed
+                         : iterator->shared_rate_limit.failure_policy == SharedFailurePolicy::Local;
+        }
         if (!allowed) {
-            response = makeRateLimited(*decision);
+            response = decision ? makeRateLimited(*decision)
+                                : makeError(503, "Service Unavailable",
+                                            "shared rate limiter unavailable\n");
         } else {
             try {
                 response = co_await iterator->handler(context, std::move(request));
@@ -179,8 +229,9 @@ HttpResponse Router::makeError(int status_code, std::string reason, std::string 
 
 HttpResponse Router::makeRateLimited(const RateLimitDecision& decision) {
     auto response = makeError(429, "Too Many Requests", "rate limit exceeded\n");
-    const auto milliseconds = decision.retry_after.count();
-    const auto seconds = std::max<decltype(milliseconds)>(1, (milliseconds + 999) / 1000);
+    const auto seconds = std::max(std::chrono::seconds(1),
+                                  std::chrono::ceil<std::chrono::seconds>(decision.retry_after))
+                             .count();
     response.headers.add("Retry-After", std::to_string(seconds));
     return response;
 }

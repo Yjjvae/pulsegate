@@ -46,6 +46,10 @@ struct Route {
     std::string name;
     bool prefix_match{false};
     HttpHandler handler;
+    SharedRateLimitConfig shared_rate_limit{};
+    // Providers must honor Asio cancellation and never replay a timed-out debit.
+    std::function<net::Awaitable<RateLimitDecision>(std::string, SharedRateLimitConfig)>
+        shared_check{};
 };
 
 class Router {
