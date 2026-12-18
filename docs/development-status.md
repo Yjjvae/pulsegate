@@ -15,6 +15,8 @@ P0 至 P5 已合入 `main`。P5 对应 [共享限流接口 #48](https://github.c
 
 待复核事项包括开启访问日志后的尾延迟和当前主线的单机发布与回退。D3 工具由[部署 PR #43](https://github.com/Yjjvae/pulsegate/pull/43)单独跟踪。远程验证按[部署计划](pulsegate-remote-plan.md)使用独立检出。P6 和 P7 尚未实施。
 
+[文档整理 #51](https://github.com/Yjjvae/pulsegate/pull/51) 以 `ecbf83e` 为基线。默认 Debug 通过 161/161，启用 Redis 的 Debug 通过 162/162。按[联调步骤](development.md#本地联调)验证了两个上游轮流返回完整正文，默认和双网关 Compose 配置均通过校验。
+
 ## 开发与复测
 
 从仓库根执行 `git status -sb` 和 `git rev-parse HEAD`，确认实际分支与版本。按[开发指南](development.md)构建并运行完整测试。主线变更以[变更记录](../CHANGELOG.md)为准。下文按[重构计划](refactoring-plan.md)编号保留各阶段现场，测试数量、工具路径和提交号均属于当时的环境。
