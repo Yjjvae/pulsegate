@@ -1,6 +1,6 @@
 # PulseGate：使用 Boost.Asio 与 C++20 协程实现高性能 HTTP 网关
 
-> 一份以“能学习、能运行、能测试、能压测、能写进简历”为目标的完整实现教程。
+> 一份以“能学习、能运行、能测试、能压测”为目标的完整实现教程。
 
 ---
 
@@ -13,14 +13,14 @@
 - HTTP 与网关：第 11～19 节，从路由做到代理、可靠性和可观测性；
 - 质量与性能：第 20～22 节，建立测试、Sanitizer 和可复现压测；
 - 交付工程：第 23～25 节，完成 Docker、CI 与依赖管理；
-- 学习执行：第 26～35 节，按周推进、做 PR、准备面试和发布。
+- 学习执行：第 26～33 节，按周推进、提交 PR 和发布。
 
 可以选择三个完成层级：
 
 | 层级 | 完成到 | 适用结果 |
 |---|---|---|
 | 最小可展示版 | `v0.5.0` | Linux C++ HTTP Server，可用于阶段性展示 |
-| 简历推荐版 | `v0.7.0` | 有异步代理、健康检查和连接池，项目差异化明显 |
+| 异步代理版 | `v0.7.0` | 有异步代理、健康检查和连接池，项目差异化明显 |
 | 完整工程版 | `v1.0.0` | 再包含可靠性、可观测性、Docker、CI 和性能报告 |
 
 ---
@@ -76,7 +76,7 @@ Boost.Asio 负责跨平台 I/O 抽象、Socket、Timer、Executor、Signal 和�
 
 ### 0.2 建议周期
 
-如果每周投入 10～15 小时，建议用 10～12 周完成。最迟到第 6 周时，项目已经可以作为初版简历项目；后续阶段负责增加技术深度和工程可信度。
+如果每周投入 10～15 小时，建议用 10～12 周完成。第 6 周完成初版，后续阶段验证可靠性和性能。
 
 ### 0.3 技术选型
 
@@ -92,7 +92,7 @@ Boost.Asio 负责跨平台 I/O 抽象、Socket、Timer、Executor、Signal 和�
 | HTTP 差分验证/文件实验 | Boost.Beast，可选 | 否 |
 | Linux 底层理解 | raw epoll lab，可选 | 是 |
 
-选择原则：让 Boost.Asio 解决已经成熟且容易重复造错的 I/O 调度问题，把学习和简历价值集中在协程生命周期、HTTP 边界、代理、连接池、可靠性和工程交付上。
+选择原则：让 Boost.Asio 解决已经成熟且容易重复造错的 I/O 调度问题，把开发精力集中在协程生命周期、HTTP 边界、代理、连接池、可靠性和工程交付上。
 
 ### 0.4 每一阶段都遵循同一个闭环
 
@@ -108,7 +108,7 @@ Boost.Asio 负责跨平台 I/O 抽象、Socket、Timer、Executor、Signal 和�
 8. CI 通过后合并；
 9. 在对应里程碑打 Tag。
 
-不要积攒几千行代码后一次提交。提交历史本身也是简历项目的一部分。
+不要积攒几千行代码后一次提交。每个提交应能独立审查。
 
 ---
 
@@ -2027,7 +2027,7 @@ struct ConcurrencyProbe {
 
 ### 10.8 可选原生 epoll 实验
 
-为了准备 Linux 网络面试，可以在 `labs/raw_epoll_server/` 单独实现一个 300～500 行实验：
+为了验证 Linux 网络事件处理，可以在 `labs/raw_epoll_server/` 单独实现一个 300～500 行实验：
 
 - `socket/bind/listen/accept4`；
 - nonblocking；
@@ -2538,7 +2538,7 @@ Boost.Asio 已封装底层非阻塞 connect 和多个解析结果的尝试。项
 - 区分 refused、timeout、network unreachable；
 - 失败是否可以选择另一个上游重试。
 
-不再在主线手写 `EINPROGRESS`、`EPOLLOUT` 和 `SO_ERROR`；这些知识放进 raw epoll 实验与面试章节。
+不再在主线手写 `EINPROGRESS`、`EPOLLOUT` 和 `SO_ERROR`；这些知识放进 raw epoll 实验。
 
 ### 12.7 请求写入
 
@@ -2563,7 +2563,7 @@ co_await boost::asio::async_write(
 - 是否已发送任何 Body；
 - 当前请求能否安全重试。
 
-v0.6 的 `HttpRequest` 仍拥有完整且有上限的请求 Body，因此写上游时可以分成 buffer sequence，但这不等于真正的请求流式代理。若后期要边读下游 Body 边写上游，Parser 必须提供 Header 完成和 Body chunk 事件，并使用有界管道形成背压；不要在简历中把完整缓冲实现描述成“双向流式”。
+v0.6 的 `HttpRequest` 仍拥有完整且有上限的请求 Body，因此写上游时可以分成 buffer sequence，但这不等于真正的请求流式代理。若后期要边读下游 Body 边写上游，Parser 必须提供 Header 完成和 Body chunk 事件，并使用有界管道形成背压。
 
 ### 12.8 Header 处理
 
@@ -4400,7 +4400,7 @@ Boost.Beast 不进入主线，但可以作为两个用途：
 
 交付：Release Candidate。
 
-### 第 12 周：Profile、优化和简历
+### 第 12 周：Profile、优化和验证
 
 - 完整 Benchmark matrix；
 - perf 与 Asio Handler tracking；
@@ -4409,7 +4409,6 @@ Boost.Beast 不进入主线，但可以作为两个用途：
 - 可选 raw epoll 实验；
 - 发布性能报告；
 - README 架构图和 Demo；
-- 整理面试问答；
 - 打 `v1.0.0`。
 
 ---
@@ -4546,7 +4545,7 @@ HTTP Parser 和网关能力保持为项目自研模块。
 12. 已知限制；
 13. License。
 
-不要把 README 写成堆砌术语的简历。每个特性尽量链接到：
+每个特性尽量链接到：
 
 - 代码；
 - 测试；
@@ -4556,95 +4555,7 @@ HTTP Parser 和网关能力保持为项目自研模块。
 
 ---
 
-## 31. 面试时必须能解释的问题
-
-### Boost.Asio 与网络基础
-
-- TCP 为什么有半包和粘包？
-- 阻塞、非阻塞、同步、异步分别是什么？
-- `io_context::run()` 执行什么？
-- 发起异步操作和完成 Handler 有什么区别？
-- `awaitable` 的协程帧如何保存局部变量？
-- `co_spawn` 的完成处理器为什么必须观察异常？
-- `strand` 保证什么、不保证什么？
-- `post()`、`dispatch()` 和直接调用的区别？
-- 为什么一个 `io_context` 可以由多个线程运行？
-- `redirect_error(use_awaitable, ec)` 解决什么问题？
-- `socket.cancel()` 后协程是否会立刻消失？
-- `steady_timer` 与 wall clock Timer 有什么区别？
-- Asio 在 Linux 上与 epoll 的关系是什么？
-- select/poll/epoll 的差别？
-- LT 与 ET 的差别？
-- ET 为什么要读写到 `EAGAIN`？
-- 为什么 `EPOLLOUT` 不能一直开启？
-- 非阻塞 connect 如何判断成功？
-- 为什么会出现短写？
-
-### C++ 与生命周期
-
-- Asio Socket 如何通过 RAII 管理资源？
-- 协程挂起期间引用和 `string_view` 什么时候会悬空？
-- `asio::buffer` 是否拥有底层内存？
-- Session 为什么在协程入口捕获 `shared_ptr`？
-- Session、Proxy 和 Timer 如何避免 `shared_ptr` 环？
-- 为什么 Lease 析构时不能执行需要 `co_await` 的归还？
-- 哪些状态只能通过关联 strand 修改？
-- Move、RAII、异常安全如何应用？
-
-### HTTP 与代理
-
-- 如何解析分片 Header/Body？
-- Keep-Alive 的关闭规则？
-- `Content-Length` 冲突为什么危险？
-- hop-by-hop Header 是什么？
-- 为什么 POST 默认不重试？
-- 上游连接什么时候可以回池？
-- 客户端断开后如何取消上游请求？
-
-### 并发与可靠性
-
-- 为什么选择一个 `io_context` 多线程和每 Session strand？
-- 为什么不能使用一个全局 strand？
-- 哪些数据用 strand，哪些用 Mutex/原子快照？
-- Pool 的 composed async acquire 如何回到调用者 Executor？
-- Cache 为什么分片？
-- Token Bucket 如何处理突发？
-- 熔断与健康检查的区别？
-- 背压如何避免内存无界增长？
-- 优雅停机期间新请求如何处理？
-
-### 性能与工程
-
-- Benchmark 是否可复现？
-- 负载生成器是否可能成为瓶颈？
-- P99 为什么比平均值重要？
-- 你的 profile 热点是什么？
-- 哪个优化没有效果，为什么？
-- Sanitizer 分别发现什么？
-- Docker 为什么使用多阶段构建？
-- CI 为什么不直接跑严格 RPS 门禁？
-
-如果这些问题回答不出来，就说明项目还停留在“代码存在”，没有变成你的能力。
-
----
-
-## 32. 简历写法
-
-不要在项目没完成时提前填写数字。最终可使用以下模板：
-
-> **PulseGate — C++20 高性能 HTTP 网关**
->
-> - 基于 Boost.Asio、C++20 Coroutine 和多线程 `io_context + strand` 实现异步 HTTP/1.1 服务，完成增量解析、Keep-Alive、超时取消和优雅停机。
-> - 使用 `async_resolve/async_connect` 实现协程式反向代理，并设计 strand-owned 上游连接池、独占 Lease、负载均衡及主动/被动健康检查。
-> - 设计 Token Bucket 限流、分片 LRU/TTL 缓存、熔断与高低水位背压机制，通过资源上限避免慢连接造成内存无界增长。
-> - 使用 GoogleTest、ASan/UBSan、TSan、clang-tidy 和 GitHub Actions 建立测试与质量门禁，并通过 Docker Compose 一键启动网关和多上游演示环境。
-> - 在【硬件/内核/编译参数】下使用 wrk 完成可复现压测，达到【RPS】，P99【延迟】，相较【基线版本】将【某指标】优化【比例】。
-
-简历只写你确实完成、测试并能解释的内容。
-
----
-
-## 33. 最终发布检查表
+## 31. 最终发布检查表
 
 ### 功能
 
@@ -4698,12 +4609,11 @@ HTTP Parser 和网关能力保持为项目自研模块。
 - [ ] Benchmark 原始命令与环境；
 - [ ] Before/After；
 - [ ] 已知限制；
-- [ ] 简历描述；
 - [ ] 3～5 分钟 Demo 脚本。
 
 ---
 
-## 34. 推荐的下一步
+## 32. 推荐的下一步
 
 从阶段 0 开始，不要先创建最终目录中的全部文件。第一个 PR 只完成：
 
@@ -4732,7 +4642,7 @@ ctest --preset debug
 
 ---
 
-## 35. 官方参考资料
+## 33. 官方参考资料
 
 - [CMake 官方教程](https://cmake.org/cmake/help/latest/guide/tutorial/index.html)
 - [CMake Presets 官方手册](https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html)
