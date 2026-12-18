@@ -94,6 +94,14 @@ python3 tools/reproduce_proxy.py
 
 诊断脚本输出观察值，退出码为零仍需核对各次状态、正文和业务建连。正式复测请使用[压测方法](../benchmarks/README.md)和新的结果目录。
 
+## CI 如何选择检查
+
+[工作流](../.github/workflows/ci.yml)按实际文件路径分流。PR 比较与目标分支共同祖先以来的全部修改，推送到 `main` 时比较推送前后的提交。提交标题中的 `docs:` 不影响判定。
+
+- 只有根目录或 `docs/` 下的 `.md` 文件，以及 `benchmarks/README.md`、`tests/fuzz/README.md` 和 `.github/pull_request_template.md` 进入轻量检查。运行分类脚本测试和 `git diff --check`，检查新增空白错误和冲突标记。链接与命令内容仍需审查。
+- 其余改动沿用常规构建、测试、静态分析和 Docker 冒烟。重命名同时检查新旧路径。空差异或 Git 无法比较提交时也运行常规检查。
+- 定时和手动触发始终运行完整检查，包括 TSan。本地可运行 `bash .github/scripts/test-ci-scope.sh` 验证分类规则。
+
 ## 生命周期与静态检查
 
 涉及异步所有权、取消和跨线程状态时分别运行 ASan/UBSan 和 TSan。

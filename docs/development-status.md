@@ -19,6 +19,8 @@ P0 至 P5 已合入 `main`。P5 对应 [共享限流接口 #48](https://github.c
 
 ## 开发与复测
 
+[CI 分流 #53](https://github.com/Yjjvae/pulsegate/pull/53) 的[路径规则](development.md#ci-如何选择检查)已用 #51 的纯文档差异和混合提交回测。分类测试与 actionlint 通过，实际节省时间待后续文档 PR 验证。
+
 从仓库根执行 `git status -sb` 和 `git rev-parse HEAD`，确认实际分支与版本。按[开发指南](development.md)构建并运行完整测试。主线变更以[变更记录](../CHANGELOG.md)为准。下文按[重构计划](refactoring-plan.md)编号保留各阶段现场，测试数量、工具路径和提交号均属于当时的环境。
 
 早期复测使用本地分支 `codex/proxy-p0-p2` 中的提交。该分支不随新克隆提供。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
