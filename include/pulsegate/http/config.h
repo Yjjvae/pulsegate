@@ -51,6 +51,7 @@ struct RouteConfig {
     std::string path_prefix;
     std::string upstream;
     std::optional<RateLimitConfig> rate_limit;
+    SharedRateLimitConfig shared_rate_limit{};
 };
 
 struct LoggingConfig {

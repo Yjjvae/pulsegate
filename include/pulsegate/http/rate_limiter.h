@@ -44,6 +44,18 @@ struct RateLimitConfig {
     std::chrono::milliseconds idle_ttl{std::chrono::minutes(10)};
 };
 
+enum class SharedFailurePolicy { Reject, Local };
+
+struct SharedRateLimitConfig {
+    bool enabled{false};
+    double requests_per_second{1};
+    double burst{1};
+    std::chrono::milliseconds timeout{50};
+    SharedFailurePolicy failure_policy{SharedFailurePolicy::Reject};
+
+    bool operator==(const SharedRateLimitConfig&) const = default;
+};
+
 struct RateLimitDecision {
     bool allowed{true};
     std::chrono::milliseconds retry_after{};

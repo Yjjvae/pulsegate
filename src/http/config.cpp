@@ -70,6 +70,34 @@ void readMilliseconds(const YAML::Node& object, std::string_view key, std::strin
     if (errors.size() == before && object[std::string(key)]) output = milliseconds(value);
 }
 
+void readSharedLimit(const YAML::Node& node, const std::string& path, SharedRateLimitConfig& limit,
+                     std::vector<ConfigError>& errors) {
+    if (!node) return;
+    if (!node.IsMap()) {
+        errors.push_back({path, "must be a mapping"});
+        return;
+    }
+    for (const auto& item : node) {
+        const auto key = item.first.Scalar();
+        if (key != "enabled" && key != "requests_per_second" && key != "burst" &&
+            key != "timeout_ms" && key != "failure_policy") {
+            errors.push_back({path + "." + key, "unknown shared rate limit field"});
+        }
+    }
+    readScalar(node, "enabled", path + ".enabled", limit.enabled, errors);
+    readScalar(node, "requests_per_second", path + ".requests_per_second",
+               limit.requests_per_second, errors);
+    readScalar(node, "burst", path + ".burst", limit.burst, errors);
+    readMilliseconds(node, "timeout_ms", path + ".timeout_ms", limit.timeout, errors);
+    std::string policy = "reject";
+    readScalar(node, "failure_policy", path + ".failure_policy", policy, errors);
+    if (policy == "local") {
+        limit.failure_policy = SharedFailurePolicy::Local;
+    } else if (policy != "reject") {
+        errors.push_back({path + ".failure_policy", "expected reject or local"});
+    }
+}
+
 UpstreamEndpoint endpointFromText(std::string_view value) {
     std::string_view host;
     std::string_view service;
@@ -225,6 +253,8 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
                 readScalar(route, "upstream", prefix + ".upstream", parsed.upstream, errors);
                 parsed.rate_limit =
                     readRateLimit(route["rate_limit"], prefix + ".rate_limit", errors);
+                readSharedLimit(route["shared_rate_limit"], prefix + ".shared_rate_limit",
+                                parsed.shared_rate_limit, errors);
                 if (route["cache"].IsDefined()) {
                     errors.push_back(
                         {prefix + ".cache",
@@ -336,6 +366,21 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
             errors.push_back({prefix + ".upstream", "unknown upstream \"" + route.upstream + "\""});
         }
         validateRateLimit(route.rate_limit, prefix + ".rate_limit", errors);
+        const auto& shared = route.shared_rate_limit;
+        const auto path = prefix + ".shared_rate_limit.";
+        if (!std::isfinite(shared.requests_per_second) || shared.requests_per_second <= 0)
+            errors.push_back({path + "requests_per_second", "must be finite and positive"});
+        if (!std::isfinite(shared.burst) || shared.burst < 1)
+            errors.push_back({path + "burst", "must be finite and at least one"});
+        if (shared.timeout.count() <= 0 || shared.timeout > std::chrono::hours(24))
+            errors.push_back({path + "timeout_ms", "must be between 1 and 86400000"});
+        if (shared.enabled) {
+            errors.push_back(
+                {path + "enabled", "shared rate limiting is unavailable in this build"});
+            if (shared.failure_policy == SharedFailurePolicy::Local && !route.rate_limit)
+                errors.push_back(
+                    {path + "failure_policy", "local fallback requires route rate_limit"});
+        }
     }
     return errors;
 }
@@ -433,6 +478,7 @@ std::vector<std::string> ConfigManager::staticChanges(const Config& before, cons
             const auto& left = before.routes[index];
             const auto& right = after.routes[index];
             if (left.path_prefix != right.path_prefix || left.upstream != right.upstream ||
+                left.shared_rate_limit != right.shared_rate_limit ||
                 !equal_rate(left.rate_limit, right.rate_limit)) {
                 changes.push_back("routes[" + std::to_string(index) + "]");
             }

@@ -2,7 +2,7 @@
 
 [故障复盘](incident-reviews.md)记录各阶段的故障现象和验证结果。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
-**2026-12-17 · P0 至 P3 已合入 main，PR 08A、08B 和 P4 已提交草稿。** 依赖顺序为 [08A（#44）](https://github.com/Yjjvae/pulsegate/pull/44) → [08B（#45）](https://github.com/Yjjvae/pulsegate/pull/45) → [09（#46）](https://github.com/Yjjvae/pulsegate/pull/46) → [10（#47）](https://github.com/Yjjvae/pulsegate/pull/47)。四个实现提交的 CI 已通过，PR 10 的[运行记录](https://github.com/Yjjvae/pulsegate/actions/runs/49970642065)对应 `9b35c95`，后续补充文档。前置分支合并后逐个核对下一个草稿的目标、差异和 CI。下一步先复核开日志的尾延迟与指标迁移，再决定是否启动可选的 P5。这里的 PR 编号来自[重构计划](refactoring-plan.md)。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
+**P0 至 P4 已合入 main，P5 从 PR 11 开始。** [08A（#44）](https://github.com/Yjjvae/pulsegate/pull/44)、[08B（#45）](https://github.com/Yjjvae/pulsegate/pull/45)、[09（#46）](https://github.com/Yjjvae/pulsegate/pull/46)、[10（#47）](https://github.com/Yjjvae/pulsegate/pull/47) 已依次合并，[主线 CI](https://github.com/Yjjvae/pulsegate/actions/runs/49979662832) 对应 `fb9486e`。PR 09 开日志后的尾延迟仍待独立复核。这里的 PR 编号来自[重构计划](refactoring-plan.md)。已完成 [ECS 首轮回归与 P0/P1 基线](benchmarks/ecs-first-regression.md)，实例已恢复节省停机。按[部署计划](pulsegate-remote-plan.md)继续验证 Compose 和回退。
 
 保留分支 `codex/proxy-p0-p2` 的历史以便复测。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
@@ -137,6 +137,12 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 - 基于 PR 09 的 `cc1cebc`，实现提交 `9b35c95`。先补的三个回环测试均在旧实现失败。现在计量真实入队、TCP 新建连接和整个代理调用。prometheus-cpp core 统一输出限流、就绪状态与原有指标。升级时按[迁移表](metrics.md)区分建连直方图的新旧数据。
 - Debug、ASan/UBSan、TSan 各 155/155。16 项定向测试各重复 10 次通过。单槽回环后端验证 16 次代理请求、15 次等待、一次业务建连，独立解析器并发抓取 60 次。Compose 停上游冒烟 56 次完整 200，A 和 B 各一次成功建连，等待人数归零。见[技术复盘](incident-reviews.md#pr-10)。
 - [P4 代理报告](benchmarks/p4-proxy-baseline.md)记录新旧版本构建、镜像、交替对照和完整基线。24 轮代理获得 393,423 个完整 200。1 MiB 复用吞吐低于 P3 历史记录，同机交替运行原版 P3 与 P4 分别为 103.74 和 104.49 请求/秒。没有改动远程部署。
+
+## P5 · PR 11 共享路由限流接口
+
+- 起点 `fb9486e`。旧版测试复现了显式启用共享限流被静默忽略。新增 `routes[].shared_rate_limit`，默认关闭，属于静态配置。当前 CLI 未编入共享后端，检查和启动均拒绝启用。路由测试注入异步检查，验证本地拒绝优先、配额耗尽 429、异常 503、本地降级和调用方取消。见[复盘](incident-reviews.md#pr-11)。
+- Debug、ASan/UBSan、TSan 各 161/161。用 `ctest --preset debug -R 'SharedLimit|ConfigManagerTest|ConfigCliTest' --repeat until-fail:20 --output-on-failure` 复测 160/160。当前 Debug 检查 227 份历史压测 YAML，通过六组回环诊断。未运行跨实例实验。
+- PR 12 先验证异步 Redis 客户端能否配合取消和停机，落实挂起上限、独立指标、Lua 扣减和双实例实验，再允许启用共享配置。不要在超时后重放扣减。
 
 ## 合并验证与远端配合
 

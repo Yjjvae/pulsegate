@@ -57,6 +57,23 @@ routes:
             with self.assertRaises(BlockingIOError):
                 listener.accept()
 
+    def test_shared_limit_requires_provider_before_startup(self):
+        settings = """upstreams:
+  - {name: demo, endpoints: ["127.0.0.1:9001"]}
+routes:
+  - path_prefix: /catalog/
+    upstream: demo
+    shared_rate_limit: {enabled: false, requests_per_second: 10, burst: 2}
+"""
+        self.config.write_text(settings)
+        self.assertEqual(self.invoke("--check-config", self.config).returncode, 0)
+        self.config.write_text(settings.replace("enabled: false", "enabled: true"))
+        for mode in ("--check-config", "--config"):
+            result = self.invoke(mode, self.config)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("routes[0].shared_rate_limit.enabled", result.stderr)
+            self.assertIn("unavailable in this build", result.stderr)
+
     def test_examples_and_usage(self):
         for name in ("example", "docker"):
             result = self.invoke("--check-config", ROOT / f"config/pulsegate.{name}.yaml")

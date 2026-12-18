@@ -27,6 +27,13 @@ routes:
       requests_per_second: 1000
       burst: 200
       per_client: false
+    # This build has no shared quota provider. Keep disabled.
+    shared_rate_limit:
+      enabled: false
+      requests_per_second: 500
+      burst: 100
+      timeout_ms: 50
+      failure_policy: reject
 
 upstreams:
   - name: demo
