@@ -6,19 +6,19 @@ timestamped `results/` directory. The results are intentionally ignored: copy
 the relevant numbers and full methodology into a versioned document under
 `docs/benchmarks/`.
 
-Run the Chapter 22 worker comparison after building Release:
+Run the local health check worker comparison after building Release:
 
 ```bash
 cmake --preset release
 cmake --build --preset release
-tools/benchmark.sh --workers 1,2,4,8 --trials 3 \
+PULSEGATE_BIN="$PWD/build/release/app/pulsegate" tools/benchmark.sh --workers 1,2,4,8 --trials 3 \
   --connections 100 --load-threads 2 --warmup 5s --duration 15s
 ```
 
 Set `WRK_BIN=/path/to/wrk` when `wrk` is not on `PATH`. Do not compare results
 from different machines, kernels, compiler versions, or server configurations.
 
-## Proxy baselines (P0–P3)
+## Proxy baselines (P0–P4)
 
 Run from the repository root on Linux. The proxy harness needs Bash, Go 1.20+
 (standard library only), CMake, a C++ toolchain, Git and util-linux. Go is only
@@ -76,7 +76,8 @@ body writes including chunk framing and warmup. It excludes headers, the final
 zero chunk, input buffers, allocation overhead and kernel buffers. Direct runs
 and gateways without the metric report null. See [P0](../docs/benchmarks/p0-proxy-baseline.md),
 [P1](../docs/benchmarks/p1-proxy-baseline.md), [P2](../docs/benchmarks/p2-proxy-baseline.md)
-and [P3](../docs/benchmarks/p3-proxy-baseline.md) results.
+[P3](../docs/benchmarks/p3-proxy-baseline.md) and [P4](../docs/benchmarks/p4-proxy-baseline.md) results.
+The [P5 two-gateway experiment](../docs/benchmarks/p5-redis-quota.md) checks a shared quota under fixed load and does not measure maximum throughput.
 
 ## Configuration preflight
 

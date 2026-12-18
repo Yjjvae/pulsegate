@@ -1,6 +1,6 @@
-# P2 配置与构建迁移
+# 配置与构建迁移
 
-2026-12-15 · 本地开发版的破坏性变更。计划编号不代表已发布版本。旧版二进制和配置应一同保留，回退时成对恢复。
+从 v1.0.0 升级到主线时，先迁移启动命令与 YAML，再核对[代理指标](metrics.md)和[共享限流选项](gateway.md#共享路由限流)。旧版二进制和配置应一同保留，回退时成对恢复。
 
 ## 启动和检查
 
@@ -23,7 +23,7 @@
 | `--proxy-cache-ttl-ms`、`--proxy-cache-max-bytes`、`--proxy-cache-entry-max-bytes`、`--proxy-cache-shards` | 移除这些参数和整个 `routes[].cache` 块，网关不再提供响应缓存 |
 | `--document-root` | 主程序不再注册静态文件路由。需独立提供静态服务。静态组件及单测已迁入 examples |
 
-删除 `server.output_high_water_bytes`、`server.output_low_water_bytes` 和 `upstreams[].pool_shards`。这三个旧字段没有接入运行路径，没有等价替代项。每个上游端点有自己的池，容量用 `max_connections_per_endpoint` 设置。请求头和正文上限与解析器一致，分别是 64 KiB 和 16 MiB。上游地址使用主机名或 IP 和数字端口，IPv6 例如 `[::1]:9001`。
+删除 `server.output_high_water_bytes`、`server.output_low_water_bytes` 和 `upstreams[].pool_shards`。这三个旧字段没有接入运行路径，没有等价替代项。每个上游端点有自己的池，容量用 `max_connections_per_endpoint` 设置。请求头和正文的配置上限分别是 64 KiB 和 16 MiB，默认值分别是 16 KiB 和 1 MiB。上游地址使用主机名或 IP 和数字端口，IPv6 例如 `[::1]:9001`。
 
 ## 两个上游和两级限流
 
@@ -45,7 +45,7 @@ routes:
 
 ## PR 05 可选示例
 
-默认构建只提供网关程序。使用[示例构建命令](development.md#阶段-1同步-http-基线验收)开启 `PULSEGATE_BUILD_EXAMPLES=ON` 后，同步程序从构建目录的 `app/` 移至 `examples/`。同步服务器和静态处理器分别由 `pulsegate_sync_server` 与 `pulsegate_static_files` 提供，链接相应目标即可沿用原来的头文件名。静态处理器是组件，开启示例也不会给网关添加静态路由。
+默认构建只提供网关程序。使用[示例构建命令](development.md#同步服务器与静态文件示例)开启 `PULSEGATE_BUILD_EXAMPLES=ON` 后，同步程序从构建目录的 `app/` 移至 `examples/`。同步服务器和静态处理器分别由 `pulsegate_sync_server` 与 `pulsegate_static_files` 提供，链接相应目标即可沿用原来的头文件名。静态处理器是组件，开启示例也不会给网关添加静态路由。
 
 原 `pulsegate_integration_tests` 中的同步用例和原单测中的静态用例合入 `pulsegate_example_tests`。同时开启测试和示例后可用 `ctest -L examples` 单独运行。关闭 `PULSEGATE_BUILD_TESTS` 时示例可独立构建，无需 GoogleTest。
 

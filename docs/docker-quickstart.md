@@ -1,40 +1,26 @@
-# PulseGate Docker 容器化：从零到跑通
+# Docker Compose 本地演示
 
-本教程不要求先在宿主机编译 C++。在项目根目录执行 Docker 命令即可：Docker 会在构建容器中安装 Boost、CMake 等依赖并编译，运行容器只保留网关二进制和配置。
+[默认编排](../compose.yaml)运行一个网关和两个模拟上游。宿主机无需安装 C++ 工具链。需要共享限流时，使用独立的[双网关实验](benchmarks/p5-redis-quota.md)。远程部署的端口绑定和回退步骤见[部署计划](pulsegate-remote-plan.md)。
 
-## 1. 一次性准备
+## 1. 检查环境
 
-确认 Docker Engine 和 Compose 可用：
+在仓库根目录确认 Docker Engine 和 Compose v2 可用，并检查默认配置。
 
 ```bash
 docker --version
 docker compose version
 docker info
+docker compose config -q
 ```
 
-最后一条能显示 `Server` 信息才表示 Docker 守护进程已启动。若提示没有权限访问 `/var/run/docker.sock`，先用 `sudo docker info` 确认服务正常；之后将当前用户加入 `docker` 用户组并重新登录：
-
-```bash
-sudo usermod -aG docker "$USER"
-```
-
-> 不要每次都用 `sudo docker`。确认组权限生效后，后续命令都使用普通用户执行。
-
-进入项目根目录并检查 Compose 文件：
-
-```bash
-cd /path/to/pulsegate
-docker compose config
-```
-
-`docker compose config` 只校验并展开配置，不会启动容器。
+`docker info` 应显示服务端信息。若无法访问 Docker 守护进程，先检查本机服务和账户权限。`docker compose config -q` 只校验编排，不启动容器。
 
 ## 2. 最快启动
 
 执行：
 
 ```bash
-docker compose up --build -d
+docker compose up --build -d --wait
 docker compose ps
 ```
 
@@ -51,11 +37,11 @@ docker compose ps
 等待 `upstream-a`、`upstream-b` 变为 `healthy` 后，验证网关：
 
 ```bash
-curl --fail http://127.0.0.1:8080/livez
-curl --include http://127.0.0.1:8080/api/hello
+curl --noproxy '*' --fail http://127.0.0.1:8080/livez
+curl --noproxy '*' --include http://127.0.0.1:8080/api/hello
 ```
 
-第一条应输出 `alive`；第二条应得到来自某个 mock 上游的 HTTP 200 响应。多执行几次第二条，可在日志中观察请求被转发给两个上游。
+第一条应输出 `alive`。第二条应得到 HTTP 200，正文为 `hello from mock upstream`。多执行几次第二条，可在日志中观察请求被转发给两个上游。
 
 ## 3. 看日志与排错
 
@@ -116,7 +102,7 @@ Dockerfile 的 build 阶段
                                       │
                                       ▼
 Dockerfile 的 runtime 阶段
-  仅复制 pulsegate + Docker 配置，以 UID 10001 非 root 运行
+  复制网关、默认配置与许可证，以 UID 10001 运行
                                       │
                                       ▼
 compose.yaml
@@ -149,6 +135,6 @@ docker compose config              # 校验配置
 docker compose up --build -d       # 构建并后台启动
 docker compose ps                  # 查看服务状态
 docker compose logs -f gateway     # 跟踪网关日志
-curl --fail http://127.0.0.1:8080/livez
+curl --noproxy '*' --fail http://127.0.0.1:8080/livez
 docker compose down                # 停止并删除演示环境
 ```
