@@ -12,7 +12,7 @@
 | 从旧版本升级 | [变更记录](../CHANGELOG.md) · [配置与构建迁移](config-migration.md) · [指标与 PromQL](metrics.md) |
 | 定位 502、慢 DNS、正文截断、重复回调 | [故障复盘](incident-reviews.md) |
 | 提交修改、查找回归证据 | [贡献约定](../CONTRIBUTING.md) · [开发交接](development-status.md) · [解析器 Fuzz](../tests/fuzz/README.md) |
-| 评估后续工作与部署范围 | [主线验收草案](acceptance-plan.md) · [重构计划](refactoring-plan.md) · [远程开发与部署计划](pulsegate-remote-plan.md) |
+| 评估后续工作与部署范围 | [A 线发布验收与 T 线性能优化](acceptance-plan.md) · [重构计划](refactoring-plan.md) · [远程开发与部署计划](pulsegate-remote-plan.md) |
 
 ## 实验报告
 
