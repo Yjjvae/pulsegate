@@ -4,7 +4,7 @@
 
 ## 下一步 · A 与 T 并行
 
-[验收计划 #54](https://github.com/Yjjvae/pulsegate/pull/54) 已合入 `cda250d`。按[双线规划](acceptance-plan.md)从 `a04bf98` 建立初始对照。版本号为计划目标，尚未执行本轮验收或发布。
+[验收计划 #54](https://github.com/Yjjvae/pulsegate/pull/54) 已合入 `cda250d`。后续 [PR #55](https://github.com/Yjjvae/pulsegate/pull/55) 明确了[双线分工](acceptance-plan.md)，两线从 `a04bf98` 建立初始对照。版本号为计划目标，尚未执行本轮验收或发布。
 
 - **A 线（部署与验收）** 负责 v2.0。先按 A0 确定候选、真实应用、回退版本和验收条件，组织 ECS 复测、部署 CI、业务读写与恢复演练，向维护者提交发布建议。
 - **T 线（核心开发）** 负责 v2.1 性能探索。先按 T0、T1 复现并定位小响应延迟。优化在独立 `perf/*` 分支进行，v2.0 发布前暂缓合入 `main`。影响 v2.0 的正确性修复单独提 PR。
