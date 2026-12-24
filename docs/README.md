@@ -20,7 +20,7 @@
 
 | 验证目标 | 证据 |
 | --- | --- |
-| v2.0 首轮候选、回退范围、真实工单回读 | [A0 验收基线](benchmarks/a0-acceptance-baseline.md) |
+| v2.0 首轮候选、回退范围、Redmine 测试工单匿名回读 | [A0 验收基线](benchmarks/a0-acceptance-baseline.md) |
 | 连接复用、排队和传输完整性 | [P0 故障基线](benchmarks/p0-proxy-baseline.md) · [P1 修复复测](benchmarks/p1-proxy-baseline.md) · [ECS 首轮回归](benchmarks/ecs-first-regression.md) |
 | 删除缓存后上游请求数与吞吐 | [P2 代理对照](benchmarks/p2-proxy-baseline.md) |
 | 大响应和慢客户端下的内存占用 | [P3 流式代理](benchmarks/p3-proxy-baseline.md) |

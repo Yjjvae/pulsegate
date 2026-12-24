@@ -81,10 +81,19 @@ The [P5 two-gateway experiment](../docs/benchmarks/p5-redis-quota.md) checks a s
 
 ## Configuration preflight
 
-The benchmark drivers already generate YAML and use `--config FILE`. To check a
-saved trial without binding its port or contacting the fixture, run
-`build/release/app/pulsegate --check-config PATH_TO_TRIAL.yaml`. Use an explicit
-`PULSEGATE_BIN` for the version under test. See [configuration migration](../docs/config-migration.md).
+The benchmark drivers already generate YAML and use `--config FILE`. For
+versions supporting offline preflight (PR 04 onward), use the actual executable
+under test to check a saved trial without binding its port or contacting the
+fixture:
+
+`"$PULSEGATE_BIN" --check-config PATH_TO_TRIAL.yaml` (set `PULSEGATE_BIN` to an
+explicit absolute executable path for that version). P1 `a6a13b4` predates
+`--check-config`; instead, check its generated YAML by starting **that version**
+in an isolated loopback fixture and verifying the complete upstream response.
+Do not use a newer binary's preflight as evidence for P1. The harness records
+the tool checkout SHA and tested binary SHA-256; when using an executable from
+a different checkout, separately record its source SHA and build options.
+See [configuration migration](../docs/config-migration.md).
 
 ## Access log comparison
 
