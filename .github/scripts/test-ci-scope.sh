@@ -55,3 +55,35 @@ if GITHUB_EVENT_NAME=push BEFORE_SHA="$fixture" GITHUB_SHA="$bad" bash "$script"
   exit 1
 fi
 grep -q README.md diagnostics
+# Do not include the captured test output in the next temporary commit.
+rm -- result diagnostics
+
+# Deployment guides are known documentation; other deploy paths remain full CI.
+mkdir -p deploy/compose deploy/monitoring
+echo guide > deploy/compose/README.md
+compose_docs=$(commit)
+expect true GITHUB_EVENT_NAME=push BEFORE_SHA="$bad" GITHUB_SHA="$compose_docs"
+expect true GITHUB_EVENT_NAME=pull_request BASE_SHA="$bad" HEAD_SHA="$compose_docs"
+echo guide > deploy/monitoring/README.md
+monitoring_docs=$(commit)
+expect true GITHUB_EVENT_NAME=push BEFORE_SHA="$compose_docs" GITHUB_SHA="$monitoring_docs"
+expect true GITHUB_EVENT_NAME=pull_request BASE_SHA="$compose_docs" HEAD_SHA="$monitoring_docs"
+expect true GITHUB_EVENT_NAME=push BEFORE_SHA="$bad" GITHUB_SHA="$monitoring_docs"
+expect true GITHUB_EVENT_NAME=pull_request BASE_SHA="$bad" HEAD_SHA="$monitoring_docs"
+echo guide > docs/deployment.md
+combined_docs=$(commit)
+expect true GITHUB_EVENT_NAME=push BEFORE_SHA="$bad" GITHUB_SHA="$combined_docs"
+expect true GITHUB_EVENT_NAME=pull_request BASE_SHA="$bad" HEAD_SHA="$combined_docs"
+
+echo config > deploy/monitoring/compose.yaml
+config=$(commit)
+expect false GITHUB_EVENT_NAME=push BEFORE_SHA="$combined_docs" GITHUB_SHA="$config"
+expect false GITHUB_EVENT_NAME=pull_request BASE_SHA="$bad" HEAD_SHA="$config"
+echo script > deploy/compose/activate
+script_change=$(commit)
+expect false GITHUB_EVENT_NAME=push BEFORE_SHA="$config" GITHUB_SHA="$script_change"
+expect false GITHUB_EVENT_NAME=pull_request BASE_SHA="$config" HEAD_SHA="$script_change"
+echo notes > deploy/compose/notes.md
+other_docs=$(commit)
+expect false GITHUB_EVENT_NAME=push BEFORE_SHA="$script_change" GITHUB_SHA="$other_docs"
+expect false GITHUB_EVENT_NAME=pull_request BASE_SHA="$script_change" HEAD_SHA="$other_docs"
