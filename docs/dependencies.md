@@ -37,7 +37,7 @@ prometheus-cpp 仅私有静态链接 core，关闭 pull、push、压缩与自带
 ```bash
 cmake --preset debug
 cmake --build --preset debug
-ctest --preset debug
+ctest --preset debug --output-on-failure --no-tests=error
 
 # 查看本次实际解析到的系统 Boost 和固定源码版本
 cmake --preset debug | grep 'PulseGate dependency'
@@ -53,7 +53,7 @@ cmake --preset debug | grep 'PulseGate dependency'
 1. 从上游 release/commit 和许可证确认目标版本；
 2. 更新 `cmake/Dependencies.cmake` 中的版本、commit 和 archive SHA-256；
 3. 更新本清单，并说明兼容性风险；
-4. 从干净 `build/` 目录运行 Debug、ASan/UBSan、clang-tidy 与 Docker/CI 检查；
+4. 从干净的独立构建目录运行 Debug、ASan/UBSan、clang-tidy 与 Docker/CI 检查；涉及异步生命周期另做 TSan。按[开发指南](development.md#生命周期与静态检查)及[CI 分流规则](development.md#ci-如何选择检查)记录实际发现的测试数、通过、失败和跳过原因；依赖变更不属于轻量文档检查，正式发布仍需满足[发布验收计划](acceptance-plan.md)的完整质量门禁；
 5. 在 PR 中记录旧值、新值、验证结果和回滚方式。
 
 不要直接修改 `build/_deps/`，也不要把第三方源码、二进制、`compile_commands.json` 或下载缓存提交进 Git。

@@ -4,7 +4,7 @@
 
 ## 发布边界
 
-- 二进制和 `/api/version`：`1.0.0-rc.1`；正式 tag 后改为 `1.0.0`；
+- 二进制和 `/api/version`：候选提交 `447bbcc` 使用 `1.0.0-rc.1`；正式发布先将版本改为 `1.0.0`，再对发布提交 `6942bfe` 打标签 `v1.0.0`；
 - CMake 包版本：`1.0.0`；
 - 基础镜像：Ubuntu `24.04`。正式镜像发布时必须记录实际 image digest；
 - 支持范围与明确限制见 [该版本 README](https://github.com/Yjjvae/pulsegate/blob/v1.0.0/README.md) 和 [CHANGELOG](../CHANGELOG.md)。

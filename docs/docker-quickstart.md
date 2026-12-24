@@ -1,10 +1,10 @@
 # Docker Compose 本地演示
 
-[默认编排](../compose.yaml)运行一个网关和两个模拟上游。宿主机无需安装 C++ 工具链。需要共享限流时，使用独立的[双网关实验](benchmarks/p5-redis-quota.md)。远程部署的端口绑定和回退步骤见[部署计划](pulsegate-remote-plan.md)。
+[默认编排](../compose.yaml)运行一个网关和两个模拟上游。宿主机无需安装 C++ 工具链。需要共享限流时，使用独立的[双网关实验](benchmarks/p5-redis-quota.md)。远程模拟上游演示及回退使用[单机 Compose 发布指南](../deploy/compose/README.md)，可选监控见[单机监控指南](../deploy/monitoring/README.md)；真实业务与共享配额发布按[验收计划](acceptance-plan.md)单独验证。
 
 ## 1. 检查环境
 
-在仓库根目录确认 Docker Engine 和 Compose v2 可用，并检查默认配置。
+在仓库根目录确认 Docker Engine 和 Compose v2 可用，并检查默认配置。下列命令默认加载当前演示检出中的 `compose.yaml`；如果使用仓库根目录下另命名的本地编排副本，须为以下所有 `docker compose` 命令加上同一个 `-f` 参数，不能检查或修改未被实际加载的文件。使用独立演示检出时不要将本机配置改动提交。
 
 ```bash
 docker --version
@@ -16,6 +16,8 @@ docker compose config -q
 `docker info` 应显示服务端信息。若无法访问 Docker 守护进程，先检查本机服务和账户权限。`docker compose config -q` 只校验编排，不启动容器。
 
 ## 2. 最快启动
+
+默认 `compose.yaml` 中的 `8080:8080` 未指定宿主机绑定地址，不等同于仅监听回环；只在受控本地环境使用。仅供本机调试时，在本地演示的编排副本中将 gateway 唯一的端口映射替换为 `127.0.0.1:8080:8080`，检查最终 `docker compose config` 的端口列表，确保没有额外全接口映射；不要将默认开发编排直接用作远端服务。
 
 执行：
 
@@ -41,7 +43,7 @@ curl --noproxy '*' --fail http://127.0.0.1:8080/livez
 curl --noproxy '*' --include http://127.0.0.1:8080/api/hello
 ```
 
-第一条应输出 `alive`。第二条应得到 HTTP 200，正文为 `hello from mock upstream`。多执行几次第二条，可在日志中观察请求被转发给两个上游。
+第一条应输出 `alive`。第二条应得到 HTTP 200，正文为 `hello from mock upstream`（末尾换行）。多执行几次第二条，可在日志中观察请求被转发给两个上游。本地健康接口不证明实际代理成功；使用 `docker compose port gateway 8080` 核对运行中的端口映射，确保与预期绑定一致。
 
 ## 3. 看日志与排错
 
@@ -56,27 +58,39 @@ docker compose logs --tail=100
 docker compose ps
 ```
 
-启动失败时，先执行 `docker compose logs --tail=100`。端口 `8080` 被占用时，可停止占用程序，或把 `compose.yaml` 中 `8080:8080` 的左侧改为未占用端口，例如 `18080:8080`，随后以 `http://127.0.0.1:18080` 访问。
+启动失败时，先执行 `docker compose logs --tail=100`。端口 `8080` 被占用时，可在本地编排副本中选择未占用的宿主机端口，例如仅供本机访问时用 `127.0.0.1:18080:8080` 替换原映射，并核对展开后的配置；随后以 `http://127.0.0.1:18080` 访问，下文的宿主机端口也随之调整。
 
 ## 4. 修改配置后重启
 
 本地演示的 gateway 用 Docker 内置 DNS 解析 Compose 服务名，`dns: ["127.0.0.1"]` 将未命中的查询留在容器内，避免停机后对已消失的服务名反复查询宿主 DNS。要连接外部域名，先移除 gateway 的 `dns` 覆盖并重新创建容器。
 
-Compose 将 `config/pulsegate.docker.yaml` 以只读方式挂载到容器的 `/etc/pulsegate/config.yaml`。因此可以先复制一份本地配置，再修改：
+Compose 将 `config/pulsegate.docker.yaml` 以只读方式挂载到容器的 `/etc/pulsegate/config.yaml`。因此可以首次复制一份本地配置，再修改；已有本地配置时保留它：
 
 ```bash
-cp config/pulsegate.docker.yaml config/pulsegate.local.yaml
+test -e config/pulsegate.local.yaml || cp config/pulsegate.docker.yaml config/pulsegate.local.yaml
 ```
 
-接着把 `compose.yaml` 中 gateway 的挂载路径改为 `./config/pulsegate.local.yaml:/etc/pulsegate/config.yaml:ro`，然后重建该服务：
+接着将本地编排副本中 gateway 的挂载路径改为 `./config/pulsegate.local.yaml:/etc/pulsegate/config.yaml:ro`。确认两个上游已启动并健康；若尚未启动，按第 2 节准备。首次需要构建镜像，或者改动 C++ 代码、`Dockerfile`、CMake 或依赖时，先运行 `docker compose build gateway`；改动 mock 上游时按第 2 节独立重建/重启对应上游并再次确认健康。仅修改 bind mount 内的 YAML 不需要重新编译，但静态配置需要重启进程；此处使用显式重新创建容器，确保重新挂载并加载新文件。普通 `docker compose up -d gateway` 可能复用原容器，不保证重新加载配置。
 
 ```bash
-docker compose build gateway
+docker compose config -q
 docker compose run --rm --no-deps gateway --check-config /etc/pulsegate/config.yaml
-docker compose up -d gateway
 ```
 
-`config/pulsegate.local.yaml` 已被 `.gitignore` 忽略，适合放本机地址、调试参数等不应提交的内容。改动 C++ 代码、`Dockerfile`、CMake 或依赖时，也使用同一条 `docker compose up -d --build`。
+确认两项预检成功并核对 `docker compose config` 的有效挂载和端口后，再显式替换 gateway；这可能造成短暂停机，仅适用于本地演示。
+
+```bash
+docker compose up -d --force-recreate --no-deps --wait gateway
+docker compose ps
+docker compose port gateway 8080
+curl --noproxy '*' --fail --retry 5 --retry-connrefused http://127.0.0.1:8080/readyz
+curl --noproxy '*' --fail http://127.0.0.1:8080/api/hello
+docker compose logs --tail=20 gateway
+```
+
+确认运行中端口与预期一致、就绪返回 200、真实模拟代理返回完整 200 与正文 `hello from mock upstream`（末尾换行），并结合日志确认上游和本次配置的预期行为。如果改了业务路由，改用对应真实代理路径和预期正文；预检成功或单独就绪检查不能替代业务验证；上述就绪重试仅用于冒烟，不用于中断时长测量。应用静态配置的边界见[网关配置说明](gateway.md#yaml-配置)。
+
+`config/pulsegate.local.yaml` 已被 `.gitignore` 忽略，适合放不应提交的本机地址与调试参数。不要把本地编排中的地址、挂载改动或真实环境配置误提交。远端版本目录不得按此方法现场编辑已校验文件，参见[发布指南](../deploy/compose/README.md)。
 
 ## 5. 停止与清理
 

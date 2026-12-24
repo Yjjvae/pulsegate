@@ -1,6 +1,6 @@
 # PulseGate 文档
 
-[项目首页](../README.md)提供最短启动路径。本目录按任务区分主线操作指南、实验记录和历史资料。复现实验前先核对报告中的提交和配置。
+[项目首页](../README.md)提供最短启动路径。按任务区分**现行唯一入口**、历史设计/验证证据与实验记录；使用当前规则而非旧阶段命令，复现实验前核对报告中对应的源码、工具、制品和配置。
 
 ## 使用与维护
 
@@ -11,8 +11,10 @@
 | 理解请求如何转发、限流、超时和退出 | [网关运行行为](gateway.md) |
 | 从旧版本升级 | [变更记录](../CHANGELOG.md) · [配置与构建迁移](config-migration.md) · [指标与 PromQL](metrics.md) |
 | 定位 502、慢 DNS、正文截断、重复回调 | [故障复盘](incident-reviews.md) |
-| 提交修改、查找回归证据 | [贡献约定](../CONTRIBUTING.md) · [开发交接](development-status.md) · [解析器 Fuzz](../tests/fuzz/README.md) |
-| 评估后续工作与部署范围 | [A 线发布验收与 T 线性能优化](acceptance-plan.md) · [重构计划](refactoring-plan.md) · [远程开发与部署计划](pulsegate-remote-plan.md) |
+| 提交修改、验证代码或解析器 | [贡献约定](../CONTRIBUTING.md) · [开发指南](development.md) · [解析器 Fuzz](../tests/fuzz/README.md) |
+| 当前进度（交接）与 A/T 执行、发布验收及延期方案 | [开发交接](development-status.md) · [唯一现行验收计划](acceptance-plan.md) |
+| 远端目录布局、独立检出和交接归档规范 | [远端布局](pulsegate-remote-plan.md#remote-layout) · [证据归档字段](pulsegate-remote-plan.md#remote-evidence) |
+| 实际远端单机发布、回退与监控操作 | [Compose 发布手册](../deploy/compose/README.md) · [监控指南](../deploy/monitoring/README.md) |
 
 ## 实验报告
 
@@ -28,6 +30,10 @@
 | 双实例能否共享同一配额，Redis 故障时如何降级 | [P5 双网关实验](benchmarks/p5-redis-quota.md) |
 
 ## 历史资料
+
+- [历史重构计划](refactoring-plan.md)：P0–P5 原始设计取舍、模块处置与阶段验收条件。未实施的 P6/P7 完整延期方案仅见[现行验收计划](acceptance-plan.md#deferred-plans)，不作为当前工作清单。
+- [D1–D4 远端历史记录](pulsegate-remote-plan.md)：早期 P0/P1 远端准备、D2 首里程碑、[D3 发布回退](pulsegate-remote-plan.md#d3)及 [D4](pulsegate-remote-plan.md#d4) 监控和 Redis 双网关演练。旧演练不等同当前版本/真实业务验收。
+- [历史阶段回归与构建证据](development-status.md#regression-history)：开发交接中 P0–P5 的实际测试、复现、制品和范围记录，不视为现在的测试结果。
 
 [早期工作日志](work-log.md)和 [v1.0.0 发布记录](release-v1.0.md)保留当时的命令、版本和验收范围。当前启动参数与功能边界以主线指南为准。
 

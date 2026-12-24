@@ -6,8 +6,8 @@
 2. 在本地完成实现、测试和文档；
 3. 检查差异中没有密钥、构建产物和无关修改；
 4. 使用语义化提交信息；
-5. 推送分支并创建 Pull Request；
-6. 等待构建与测试检查通过后再合并。
+5. 按[开发约定](AGENTS.md)由维护者推送和创建 Pull Request；自动化助手仅在明确授权后执行推送、创建 PR、检查远端 CI 或合并；
+6. 按实际改动适用的 [CI 分流与检查规则](docs/development.md#ci-如何选择检查)核对结果后再合并。正式发布需另外满足[发布验收计划](docs/acceptance-plan.md)的完整质量门禁。
 
 ```bash
 git switch main
@@ -16,7 +16,7 @@ git switch -c fix/proxy-timeout
 
 cmake --preset debug
 cmake --build --preset debug
-ctest --preset debug
+ctest --preset debug --output-on-failure --no-tests=error
 
 git status --short
 git diff
@@ -24,6 +24,8 @@ git add src/http/reverse_proxy.cpp tests/unit/reverse_proxy_test.cpp
 git commit -m "fix(proxy): enforce the upstream response deadline"
 git push -u origin HEAD
 ```
+
+上例是源码修复的基本本地验证，不是完整发布验收。纯文档改动也需检查差异、链接、命令及事实依据，并运行适用的分类检查；不能因提交类型是 `docs` 或文件扩展名是 `.md` 就假定可跳过构建（例如 `deploy/` 下的 Markdown 仍归入常规检查）。真实验证命令、结果及未运行原因需如实记录，不把文档审阅或轻量 CI 当成已重跑测试或正式发布门禁。
 
 ## 分支、提交和 PR 标题
 
@@ -42,13 +44,13 @@ git push -u origin HEAD
 
 ## Pull Request
 
-有对应计划时，在 PR 描述的动机部分注明计划编号，例如「关联部署计划 D3，支持单机发布失败后自动恢复上一版本」。GitHub 自动分配的 PR 编号与计划编号分开记录。
+有对应计划时，在 PR 描述的动机部分注明计划编号，例如「关联部署计划 D3，支持单机发布失败后自动恢复上一版本」。GitHub 自动分配的 PR 编号与计划编号分开记录，实际 PR 链接按[开发交接](docs/development-status.md)维护；默认使用草稿 PR，依赖未合并时按开发约定选择正确的目标分支。
 
 PR 描述应包含以下内容。
 
 - 变更动机；
 - 已完成和明确未完成的内容；
-- 可复现的测试命令；
+- 实际验证范围、可复现命令和结果（未运行、跳过及原因单列，CTest 实际发现数与通过数区分）；
 - 兼容性或性能影响；
 - 风险和回滚方式。
 
