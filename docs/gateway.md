@@ -28,7 +28,7 @@ HEAD、204、304 只写响应头。请求正文仍在大小限制内完整读入
 每个上游端点都有一个 strand-owned 连接池：请求先异步取得独占 Lease；只有完整解析响应、上游
 没有声明 `Connection: close`、没有残留字节且没有超时/取消时，连接才会归还。默认主动探测
 `/healthz`，2 秒一轮；连续 3 次失败会摘除端点，连续 2 次成功会恢复。Health Probe 使用独立连接，
-不会占用业务池。WebSocket Upgrade 和请求 chunked 尚未实现。
+不会占用业务池。主程序使用默认 [HealthCheckConfig](../include/pulsegate/http/health_checker.h)，探测请求 Host 为端点主机名或 IP（不含端口），当前 YAML 不提供探测路径配置。应用原生健康路径不是 `/healthz` 时，需在应用端提供经验证的等价探测别名；逐实例验证停机后该探测不可达，并另行核对真实业务和数据可用性，不能使用网关自身的本地健康接口替代。WebSocket Upgrade 和请求 chunked 尚未实现。
 
 GET 和 HEAD 在开始写下游响应头之前，如果遇到 DNS 或建连失败、上游超时或提前断流，
 网关最多再尝试一个不同的健康端点。两次尝试共享一个总期限（默认 10 秒），包括等待连接池。
