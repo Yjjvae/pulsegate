@@ -6,7 +6,7 @@
 
 [验收计划 #54](https://github.com/Yjjvae/pulsegate/pull/54) 已合入 `cda250d`。后续 [PR #55](https://github.com/Yjjvae/pulsegate/pull/55) 明确了[双线分工](acceptance-plan.md)，两线从 `a04bf98` 建立初始对照。版本号为计划目标，尚未发布。
 
-- **A 线（部署与验收）** 负责 v2.0。[A0 首轮记录](benchmarks/a0-acceptance-baseline.md)锁定候选 `b7c5102`；现存版本、二进制、归档及测试脚本证据已核对。Redmine 原生健康路径为 `/up`，在应用端补充 `/healthz` 别名后，候选和 P4 按历史记录均通过本地测试工单匿名回读。可进入本地 A1 做正确性和同机基线；本轮未启动 ECS，上机前确认预算、资源、验收工作值及回退制品。真实业务写入、权限、双实例、恢复时长、共享配额兼容回退和远端复测仍待验证，尚未达到 v2.0 发布条件。 本轮 A0 文档审阅和修订见 [PR #56](https://github.com/Yjjvae/pulsegate/pull/56)。
+- **A 线（部署与验收）** 负责 v2.0。[A0 首轮记录](benchmarks/a0-acceptance-baseline.md)锁定候选 `b7c5102`，历史 Redmine 匿名测试工单回读预检和文档复审见 [PR #56](https://github.com/Yjjvae/pulsegate/pull/56)。**A1 通过（独立复审）**：[WSL 正确性及拥挤环境参考](benchmarks/a1-wsl-local-baseline.md)四套 CTest 共 647 次测试通过；[ECS 同机回归和性能验收](benchmarks/a1-ecs-baseline.md)的 96 轮代理及 6 轮独立直连均有效，代理共 1,833,896 个逐字节正确完整 200、零 HTTP/正文/传输错误，初末直连中位变化 −0.37%，未触发预设性能复测阈值。默认镜像由构建输入等价的独立 CI 新构建（实际 SHA `1ea7d8d`）完成真实代理冒烟，不是 `b7c5102` 的精确检出或 ECS 新镜像。两次 ECS 镜像尝试失败和准备方案未执行的边界已留证。下一步是 **A2 日志与 Redis 开销**，尚未开始；A3 真实业务鉴权、写入、双实例、恢复与共享配额兼容回退、A4 最终发布门禁仍待完成，尚无 v2.0 发布结论。
 - **T 线（核心开发）** 负责 v2.1 性能探索。先按 T0、T1 复现并定位小响应延迟。优化在独立 `perf/*` 分支进行，v2.0 发布前暂缓合入 `main`。影响 v2.0 的正确性修复单独提 PR。
 
 ## 主线状态
