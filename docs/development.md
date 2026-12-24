@@ -98,8 +98,8 @@ python3 tools/reproduce_proxy.py
 
 [工作流](../.github/workflows/ci.yml)按实际文件路径分流。PR 比较与目标分支共同祖先以来的全部修改，推送到 `main` 时比较推送前后的提交。提交标题中的 `docs:` 不影响判定。
 
-- 只有根目录或 `docs/` 下的 `.md` 文件，以及 `benchmarks/README.md`、`tests/fuzz/README.md` 和 `.github/pull_request_template.md` 进入轻量检查。运行分类脚本测试和 `git diff --check`，检查新增空白错误和冲突标记。链接与命令内容仍需审查。
-- 其余改动沿用常规构建、测试、静态分析和 Docker 冒烟，包含 `deploy/` 下的 Markdown；不能只看文件扩展名或提交标题判定轻量检查。重命名同时检查新旧路径。空差异或 Git 无法比较提交时也运行常规检查。
+- 只有根目录或 `docs/` 下的 `.md` 文件，以及 `benchmarks/README.md`、`tests/fuzz/README.md`、`.github/pull_request_template.md`、`deploy/compose/README.md` 和 `deploy/monitoring/README.md` 进入轻量检查。运行分类脚本测试和 `git diff --check`，检查新增空白错误和冲突标记。链接与命令内容仍需审查。
+- 其余改动沿用常规构建、测试、静态分析和 Docker 冒烟，包括 `deploy/` 下其他路径（配置、脚本或非白名单 Markdown）；不能只看文件扩展名或提交标题判定轻量检查。重命名同时检查新旧路径。空差异或 Git 无法比较提交时也运行常规检查。
 - 定时和手动触发始终运行完整检查，包括 TSan。本地可运行 `bash .github/scripts/test-ci-scope.sh` 验证分类规则。
 - 按实际变更记录本地及 CI 验证：轻量文档检查仍审阅链接、事实和命令，不能报告未执行的构建或测试；已提交的 PR 内容还应按共同祖先以来的差异检查（工作树或暂存区的未提交内容另检查）。常规构建的 CTest 必须实际发现测试（`--no-tests=error`），报告通过、失败与跳过原因；涉及异步生命周期变更分别跑 ASan/UBSan 和 TSan。最终发布 SHA 另按[发布验收计划](acceptance-plan.md)查完整质量门禁，包括 TSan 实际运行、默认与 Redis 构建和 Compose 正文冒烟，轻量 CI 绿灯不代替发布验收。
 

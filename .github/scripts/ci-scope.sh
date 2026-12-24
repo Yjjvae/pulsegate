@@ -20,7 +20,7 @@ git diff --no-renames --name-only -z "$range" -- >"$paths" || full
 [[ -s "$paths" ]] || full
 while IFS= read -r -d '' path; do
   case "$path" in
-    docs/*.md|benchmarks/README.md|tests/fuzz/README.md|.github/pull_request_template.md) ;;
+    docs/*.md|benchmarks/README.md|tests/fuzz/README.md|.github/pull_request_template.md|deploy/compose/README.md|deploy/monitoring/README.md) ;;
     */*) full ;;
     *.md) ;;
     *) full ;;
