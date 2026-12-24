@@ -28,6 +28,8 @@ P0 至 P5 已合入 `main`。P5 对应 [共享限流接口 #48](https://github.c
 
 [CI 分流 #53](https://github.com/Yjjvae/pulsegate/pull/53) 的[路径规则](development.md#ci-如何选择检查)已用 #51 的纯文档差异和混合提交回测，分类测试与 actionlint 通过。文档 PR [#56](https://github.com/Yjjvae/pulsegate/pull/56) 已实测轻量分流：最终 [PR CI](https://github.com/Yjjvae/pulsegate/actions/runs/51507306138) 与合入后的 [main CI](https://github.com/Yjjvae/pulsegate/actions/runs/51507535125) 均成功，完整构建和测试按规则跳过；这是路径分流成功证据，不是完整软件回归，也没有量化测量相对全量 CI 的节省耗时。
 
+文档生命周期整理见 [PR #57](https://github.com/Yjjvae/pulsegate/pull/57)。
+
 接手检查、构建、诊断和当前 CI 用法按[项目开发约定](../AGENTS.md)与[开发指南](development.md)，主线变更以[变更记录](../CHANGELOG.md)为准。避免在交接文档中复制命令和验收规则，现行计划更新后仍以相应唯一入口为准。
 
 <a id="regression-history"></a>
