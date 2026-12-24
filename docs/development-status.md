@@ -1,6 +1,6 @@
 # PulseGate 开发交接
 
-[故障复盘](incident-reviews.md)记录各阶段的故障现象和验证结果。后续阶段遇到有代表性的修复，按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
+本页是当前开发交接与历史阶段验证证据索引。先看「下一步」及「主线状态」获取实际进度；当前执行与发布验收标准只维护在[现行 A/T 验收计划](acceptance-plan.md)，当前操作以[开发指南](development.md)为准。[故障复盘](incident-reviews.md)记录各阶段的故障现象和验证结果；后续代表性修复按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
 ## 下一步 · A 与 T 并行
 
@@ -20,36 +20,33 @@ P0 至 P5 已合入 `main`。P5 对应 [共享限流接口 #48](https://github.c
 | P4 日志与监控 | [#46](https://github.com/Yjjvae/pulsegate/pull/46)、[#47](https://github.com/Yjjvae/pulsegate/pull/47) | [日志开销](benchmarks/p4-logging.md)、[代理指标](benchmarks/p4-proxy-baseline.md) |
 | P5 共享路由配额 | [#48](https://github.com/Yjjvae/pulsegate/pull/48)、[#49](https://github.com/Yjjvae/pulsegate/pull/49) | [双网关与故障降级](benchmarks/p5-redis-quota.md) |
 
-待复核开启访问日志后的尾延迟。主线 `7208b23` 已完成单机发布、回退和[监控与双网关复测](pulsegate-remote-plan.md#d4)。D3 工具已通过 [PR #43](https://github.com/Yjjvae/pulsegate/pull/43) 合入主线。D4 可选监控已通过 [PR #52](https://github.com/Yjjvae/pulsegate/pull/52) 合入主线。[D3 演练记录](pulsegate-remote-plan.md#d3)覆盖 P3 镜像和 08B 故障复测，P5 的 Redis 双网关实验使用独立编排。远程验证按[部署计划](pulsegate-remote-plan.md)使用独立检出。P6 和 P7 尚未实施。
+开启访问日志后的尾延迟仍由[现行 A2](acceptance-plan.md)复核。历史 D4 使用当时主线网关源码 `7208b23` 做单机发布、回退和[监控与双网关复测](pulsegate-remote-plan.md#d4)，不等于已验收当前主线。D3 工具已通过 [PR #43](https://github.com/Yjjvae/pulsegate/pull/43) 合入主线，D4 可选监控已通过 [PR #52](https://github.com/Yjjvae/pulsegate/pull/52) 合入主线。[D3 演练记录](pulsegate-remote-plan.md#d3)覆盖 P3 镜像和 08B 故障复测，P5 的 Redis 双网关实验使用独立编排。远端独立检出、目录和交接证据按[现行远端规范](pulsegate-remote-plan.md#remote-layout)、[归档字段](pulsegate-remote-plan.md#remote-evidence)。P6/P7 尚未实施，其延期方案仅见[现行验收计划](acceptance-plan.md#deferred-plans)。
 
 [文档整理 #51](https://github.com/Yjjvae/pulsegate/pull/51) 以 `ecbf83e` 为基线。默认 Debug 通过 161/161，启用 Redis 的 Debug 通过 162/162。按[联调步骤](development.md#本地联调)验证了两个上游轮流返回完整正文，默认和双网关 Compose 配置均通过校验。
 
 ## 开发与复测
 
-[CI 分流 #53](https://github.com/Yjjvae/pulsegate/pull/53) 的[路径规则](development.md#ci-如何选择检查)已用 #51 的纯文档差异和混合提交回测。分类测试与 actionlint 通过，实际节省时间待后续文档 PR 验证。
+[CI 分流 #53](https://github.com/Yjjvae/pulsegate/pull/53) 的[路径规则](development.md#ci-如何选择检查)已用 #51 的纯文档差异和混合提交回测，分类测试与 actionlint 通过。文档 PR [#56](https://github.com/Yjjvae/pulsegate/pull/56) 已实测轻量分流：最终 [PR CI](https://github.com/Yjjvae/pulsegate/actions/runs/51507306138) 与合入后的 [main CI](https://github.com/Yjjvae/pulsegate/actions/runs/51507535125) 均成功，完整构建和测试按规则跳过；这是路径分流成功证据，不是完整软件回归，也没有量化测量相对全量 CI 的节省耗时。
 
 部署指南的 CI 白名单补充见 [PR #58](https://github.com/Yjjvae/pulsegate/pull/58)。
 
-从仓库根执行 `git status -sb` 和 `git rev-parse HEAD`，确认实际分支与版本。按[开发指南](development.md)构建并运行完整测试。主线变更以[变更记录](../CHANGELOG.md)为准。下文按[重构计划](refactoring-plan.md)编号保留各阶段现场，测试数量、工具路径和提交号均属于当时的环境。
+文档生命周期整理见 [PR #57](https://github.com/Yjjvae/pulsegate/pull/57)。
+
+接手检查、构建、诊断和当前 CI 用法按[项目开发约定](../AGENTS.md)与[开发指南](development.md)，主线变更以[变更记录](../CHANGELOG.md)为准。避免在交接文档中复制命令和验收规则，现行计划更新后仍以相应唯一入口为准。
+
+<a id="regression-history"></a>
+
+## 历史阶段验证证据
+
+以下按[历史重构计划](refactoring-plan.md)编号留存 P0–P5 阶段的当时执行记录；后续各 PR 标题所列测试数量、工具路径与提交号均属于其当时环境，不是当前工作树测试结果，也不代表对应工作尚未完成。
 
 早期复测使用本地分支 `codex/proxy-p0-p2` 中的提交。该分支不随新克隆提供。P0 工具与旧实现用 `b852b41`，P1 修复用 `a6a13b4`，配置迁移用 `2a218d9`，示例拆分后用 `46d84d7`。这些提交从同一工作区拆出，原始测量时的版本以报告为准。PR 06 对应 `cbab14f`。PR 05 后的代码在 WSL 上复验 Debug、ASan/UBSan、TSan 各 132/132，Go 压测工具单测通过。
 
 ## 重现与比较
 
-运行下列命令验证工作树的 Release。诊断脚本只输出观察值，即使复现了故障也可能退出 0。读 JSON 中的 replies、upstream、access、metrics，自动验收用 CTest。
+当时的功能复现及验收对照见 [P0 故障记录](benchmarks/p0-proxy-baseline.md)、[P1 历史验收条件](refactoring-plan.md#p1-historical) 和 [P1 复测报告](benchmarks/p1-proxy-baseline.md)。P0 close 组 200、502、200、502 仅两次请求实际抵达上游；正常排队对照中的 B 约 278 ms 完成。截断后的第二次正常应答由 P1 测试验证；不要拿每次都截断的诊断脚本代替该断言。完整 503、截断 200 与状态/传输归因的历史复现及修复证据见 PR 02、03 下文。
 
-```bash
-cmake --preset release
-cmake --build --preset release --target pulsegate --parallel 4
-PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.py
-```
-
-| PR 02 修复前的观察 | P1 通过条件 |
-|---|---|
-| 上游 close 返回 200、502、200、502，只有两次到达上游 | 4 次完整 200、4 条业务连接。复用对照仍为 4 次完整 200、1 条连接 |
-| A 发头后断开，B 等约 1 秒后 503。正常对照中 B 约 278 ms 完成 | 丢弃或放弃租约后及时唤醒 B。测试安排第二次正常应答，B 在获取期限内拿到新连接 |
-| 上游完整 503，客户端 503，访问日志 200，HTTP 指标 2xx | 日志记 503，HTTP 指标记 5xx，传输完整，按配置决定是否计入熔断 |
-| 上游发 200 头后正文截断，记录为成功 | 保留已发的 200，另记上游截断，关闭下游，丢弃租约，不再发送第二个响应 |
+现行 Release 复现及压测命令由[开发指南](development.md#release-与性能复测)和[压测说明](../benchmarks/README.md)维护；历史诊断读数以 replies、upstream、access、metrics 为线索，脚本退出 0 不等于回归通过，自动验收使用 CTest。
 
 ## PR 02 · 连接复用与等待队列（2026-12-14 本地验证）
 
@@ -138,7 +135,7 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 
 - 以 PR 08B 的 `b04b6be` 为起点。先补三项测试，旧版五项日志测试中两项失败。直接调用会保留查询参数，热更新还会改变排队记录的格式。现在按提交时配置过滤和格式化，spdlog 独立线程池负责排队和写出。队满丢新，保留每次提交的返回值和现有指标。
 - Debug、ASan/UBSan、TSan 各 152/152。用 `ctest --preset debug -R 'AsyncLoggerTest|ConfigCliTest' --repeat until-fail:20 --output-on-failure --no-tests=error` 复测 120/120。Go 工具单测通过。Release 复跑六组代理诊断，本地 Compose 停 A 的 56 次业务请求均返回完整 200，已清理演练容器和网络。
-- 见[访问日志性能对照](benchmarks/p4-logging.md)及[慢输出复盘](incident-reviews.md#pr-09)。开启日志的 4 KiB 复用对照中，四轮 P99 的均值增加约 8.19 ms。合并前仍建议在独立机器复核。
+- 见[访问日志性能对照](benchmarks/p4-logging.md)及[慢输出复盘](incident-reviews.md#pr-09)。开启日志的 4 KiB 复用对照中，四轮 P99 的均值增加约 8.19 ms。当时建议在独立机器复核；现由 [A2](acceptance-plan.md) 统一安排，不是当前合入旧 PR 的待办。
 
 ## P4 · PR 10 代理指标（2026-12-17）
 
@@ -159,12 +156,8 @@ PULSEGATE_BIN="$PWD/build/release/app/pulsegate" python3 tools/reproduce_proxy.p
 
 ## 合并验证与远端配合
 
+以下为历史合并验证证据；当前 A/T 分工与复测条件以[验收计划](acceptance-plan.md)为准，远端目录与证据字段以[远端规范](pulsegate-remote-plan.md#remote-layout)、[交接归档规范](pulsegate-remote-plan.md#remote-evidence)为准。
+
 - [P1 压测报告](benchmarks/p1-proxy-baseline.md)记录 27 轮复测。24 轮代理合计 399,721 次完整 200，未观察到正文或传输异常。[P2 压测报告](benchmarks/p2-proxy-baseline.md)使用同一组工具和参数。
-- P0 的 [27 轮报告](benchmarks/p0-proxy-baseline.md) 及本地 `benchmarks/results/p0-baseline/` 保留。P0 二进制 `build/p0-release/app/pulsegate` 的 SHA-256 为 `89e9140b2efbeb45bf27a7f4c3c21dc2081762a12c93b81b8d7006998ca6b472`。两个脚本默认使用该路径。后续各阶段重建 Release，按[压测说明](../benchmarks/README.md)运行以下命令，默认新建时间戳目录。
-
-  ```bash
-  PULSEGATE_BIN="$PWD/build/release/app/pulsegate" tools/benchmark_proxy.sh
-  ```
-
-- 远端已完成独立 Linux 检出、Debug、CTest 和 P0、P1 同机复测。WSL2 与原生 Linux 分表。P0 的短连接零成功仅是故障证据，P3 性能对照优先用正确的 P1，另留 P2 数据。
-- 重构侧负责默认配置、Dockerfile、Compose、CI 与测试工具。部署侧维护独立实例、版本清单和实验结果。同一轮实验使用配套的二进制和配置，保留原始日志、指标和复测命令。
+- P0 的 [27 轮报告](benchmarks/p0-proxy-baseline.md) 及本地 `benchmarks/results/p0-baseline/` 保留。P0 二进制 `build/p0-release/app/pulsegate` 的 SHA-256 为 `89e9140b2efbeb45bf27a7f4c3c21dc2081762a12c93b81b8d7006998ca6b472`。当时两个脚本默认使用该路径；现行复测命令和显式二进制选择统一见[压测说明](../benchmarks/README.md)。
+- 远端已完成独立 Linux 检出、Debug、CTest 和 P0、P1 同机复测（见 [ECS 首轮报告](benchmarks/ecs-first-regression.md)）。当时 WSL2 与原生 Linux 分表，P0 的短连接零成功仅是故障证据，P3 性能对照优先用正确的 P1，另留 P2 数据。
