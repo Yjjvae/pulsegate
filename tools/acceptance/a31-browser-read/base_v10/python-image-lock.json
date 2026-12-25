@@ -1,0 +1,14 @@
+{
+  "source": "https://registry-1.docker.io/v2/library/python/manifests/",
+  "official_repository": "docker.io/library/python",
+  "tag": "3.12.12-slim-bookworm",
+  "tag_index_digest": "sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c",
+  "linux_amd64_manifest_digest": "sha256:2986c55feb36e6cae00fa1fefb454283e4b33f35e75ff8bdd123b134130be301",
+  "image": "python@sha256:2986c55feb36e6cae00fa1fefb454283e4b33f35e75ff8bdd123b134130be301",
+  "runtime_version_required": "3.12.12",
+  "platform": "linux/amd64",
+  "config_digest": "sha256:9cb180cb36bd45dc786105b834d3cb5f3b1d69a6a63c79ca10fc64f108aa649a",
+  "checked_utc": "2026-12-25T12:30:47.945641+00:00",
+  "layer_bytes_fetched": 0,
+  "note": "Only public manifest/index metadata retrieved and digest headers verified. No Docker daemon, no layer, no image pull/build. Actual image/runtime verification separately authorized."
+}

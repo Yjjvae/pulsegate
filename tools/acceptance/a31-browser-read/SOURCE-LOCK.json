@@ -1,0 +1,27 @@
+{
+  "actual_browser_read_pending": true,
+  "actual_dependencies_pending": true,
+  "browser_image_config": "sha256:17c62ea0e231dc5999c470e5e0352549803953d2044b4b17c4cd2f56b4c1df88",
+  "browser_image_manifest": "sha256:51d31fdfacb0cff99a1a724152e34ae408d2bd4e7da310ff157450f49261cc59",
+  "browser_original_manifest_sha256": "48674ed83107882ffce949b53ebe2d8b56cfcd135e5720cca4df9deb0299b245",
+  "historical_plans_omitted": {
+    "base_v10/PLAN.md": "271e4e09a46d688d2cc53157e0dbc4170cd85c58c944179a6055a8e0125243d7",
+    "browser_origin/PLAN.md": "4a5a80f8213bde7e02b3dfa6d91d4d3af8069fe032deec61e5a113f166dc2b10"
+  },
+  "public_source_archive_omitted_from_transfer": true,
+  "public_source_archive_sha256": "f129de943e0d86314e248c77487ca17e2a80bf3ff1c825bde0a6f72b47fcaf13",
+  "scope": "integrated source candidate only; actual_browser_read_supplement_pass=false",
+  "source_commit": "2c695443a9acc9a338aa02ebf42b1cd8b8c5b55c",
+  "source_repository": "https://github.com/Yjjvae/pulsegate.git",
+  "source_tree": "be4a67804c30012baf2462c3efdeb7f232973cc1",
+  "v10_original_manifest_sha256": "ba4e4dcfc8e85c8d9f63918a09eca9df62114ca140ea0a1820847385b64cbdf2",
+  "worker_adapter_generated_sha256": {
+    "WHEEL-SHA256SUMS": "bec0ebe1762be8c5e27a552604e1e07d39789656ba2e73c700a6721058b5f9cc",
+    "browser_contract.py": "c10fdea25359be28a7b8428340af303dc70938e39a8d2293d00d4c5006305e70",
+    "browser_read_probe.py": "19d4f2d7839fb65da51c35ec634f0c506d034dfd7933e211443400606fcbb85b",
+    "network_guard.py": "f2aa0cc3b519c91e74170e8585a013a0940ab0305ca63c49e5e1875fadbd9332",
+    "requirements.lock": "4b4a90569cad32f39bbc0ca14fd640566297d20d23d03471012ac62929ea9c02",
+    "route_probe.py": "e66d8180484ac22f9d4a8415e49e0b80db443d4a9c6f30418a89969e077c113e",
+    "worker-entry.sh": "5253058054ae30930df8073e4740a8ecdafab31759dfe324556f205265abaa39"
+  }
+}
