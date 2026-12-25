@@ -7,7 +7,7 @@
 [验收计划 #54](https://github.com/Yjjvae/pulsegate/pull/54) 已合入 `cda250d`。后续 [PR #55](https://github.com/Yjjvae/pulsegate/pull/55) 明确了[双线分工](acceptance-plan.md)，两线从 `a04bf98` 建立初始对照。版本号为计划目标，尚未发布。
 
 - **A 线（部署与验收）** 负责 v2.0。[A0 首轮记录](benchmarks/a0-acceptance-baseline.md)锁定候选 `b7c5102`，历史 Redmine 匿名测试工单回读预检和文档复审见 [PR #56](https://github.com/Yjjvae/pulsegate/pull/56)。**A1 通过（独立复审）**：[WSL 正确性及拥挤环境参考](benchmarks/a1-wsl-local-baseline.md)四套 CTest 共 647 次测试通过；[ECS 同机回归和性能验收](benchmarks/a1-ecs-baseline.md)的 96 轮代理及 6 轮独立直连均有效，代理共 1,833,896 个逐字节正确完整 200、零 HTTP/正文/传输错误，初末直连中位变化 −0.37%，未触发预设性能复测阈值。默认镜像由构建输入等价的独立 CI 新构建（实际 SHA `1ea7d8d`）完成真实代理冒烟，不是 `b7c5102` 的精确检出或 ECS 新镜像。两次 ECS 镜像尝试失败和准备方案未执行的边界已留证。**A2 通过（独立实证复算）**：[日志复测](benchmarks/a2-logging-cost.md) 26/26 有效；历史 WSL +8.192 ms 尾延迟均值差本轮未复现，候选 info 较 critical 的 CPU 中位增加 4.20 个百分点，完整响应 P99 中位 +0.028 ms。[Redis 开销](benchmarks/a2-redis-cost.md) 18/18 有效（15 计量、3 独立故障），同一 Redis ON 制品运行 OFF/ON 时完整成功吞吐中位 −2.98%、完整 P99 +8.77%、TTFB P99 +98.0%、gateway CPU +24.78 个百分点；默认 64 自然组观察到 busy，受控故障后挂起归零，超时仍可能执行扣减，不自动重试。首次准备失败与全新重试均保留证据，无正式轮次被删，两轴均未触发交替复测，不混入 T 线改动。下一步 **A3.0 部署 CI**，随后 A3 真实业务鉴权、写入、双实例、恢复与共享配额兼容回退、A4 最终发布门禁；尚无 v2.0 发布结论。
-- **T 线（核心开发）** 负责 v2.1 性能探索。先按 T0、T1 复现并定位小响应延迟。优化在独立 `perf/*` 分支进行，v2.0 发布前暂缓合入 `main`。影响 v2.0 的正确性修复单独提 PR。
+- **T 线（核心开发）** 负责 v2.1 性能探索。[T2 候选与 T0/T1 证据追溯](benchmarks/t2-downstream-nodelay.md)：T0 稳定复现约 44 ms，T1 下游 TCP_NODELAY 单变量受控有收益（完整抓包 cohort 未通过，不证明内核唯一根因）。T2 正式候选四套 CTest 663/663、性能 102 + 36 轮有效，4 KiB×100 复用每轮达到 10,000 RPS 且完整 P50 < 10 ms；256 KiB、1 MiB 复用初次和独立整组复测均触发吞吐退化，64 KiB 完整 P50 有取舍。**当前候选不建议合入**，下一步仍是 T2 响应大小/混合工作负载下的写入及单位成功成本定向调查，未开始 T3 或声称达到 30,000 RPS。优化在独立 `perf/*` 分支进行，v2.0 发布前暂缓合入 `main`。影响 v2.0 的正确性修复单独提 PR。
 
 ## 主线状态
 
