@@ -13,6 +13,41 @@ REDMINE,POSTGRES,PYTHON_IMAGE=v10.REDMINE,v10.POSTGRES,v10.PYTHON_IMAGE
 PYTHON_VERSION=v10.PYTHON_VERSION
 put=v10.put
 
+
+def project_browser_rendered_config(source_model, rendered_model, runtime):
+    """Project only two Compose 2.40.3 JSON serialization forms into a check copy.
+
+    Source model and actual Compose inputs remain unchanged. Live inspect uses
+    the original exact command/mount checks, not this presentation projection.
+    """
+    expected=service(runtime)
+    source=source_model['services']['browser'];actual=rendered_model['services']['browser']
+    # The source long syntax must explicitly prohibit directory creation.
+    require(source['volumes']==expected['volumes'] and source['command']==expected['command'], 'browser source mount or command changed')
+    require(runtime.is_absolute() and runtime.resolve(strict=True)==runtime and runtime.is_dir() and runtime.stat().st_uid==os.geteuid() and runtime.stat().st_gid==os.getegid() and stat.S_IMODE(runtime.stat().st_mode)==0o700,'browser private runtime identity')
+    want={}
+    for x in source['volumes']:
+        require(x['read_only'] is True and type(x['bind']) is dict and set(x['bind'])=={'create_host_path'} and x['bind']['create_host_path'] is False,'browser source explicit readonly/no-create required')
+        path=Path(x['source']);st=path.lstat()
+        require(path.parent==runtime and path.resolve(strict=True)==path and stat.S_ISDIR(st.st_mode) and st.st_uid==os.geteuid() and st.st_gid==os.getegid() and stat.S_IMODE(st.st_mode)==0o755,'browser source bind must be existing exact private owned directory')
+        want[x['target']]=(x['type'],x['source'])
+    checked=deepcopy(rendered_model);volumes=checked['services']['browser']['volumes']
+    require(type(volumes) is list and len(volumes)==len(want)==2,'browser rendered bind count')
+    omission=0;seen=set()
+    for x in volumes:
+        require(type(x) is dict and set(x)=={'type','source','target','read_only','bind'} and x['target'] in want and x['target'] not in seen and (x['type'],x['source'])==want[x['target']] and x['read_only'] is True,'browser rendered bind identity')
+        bind=x['bind'];require(type(bind) is dict and (not bind or (set(bind)=={'create_host_path'} and bind['create_host_path'] is False)),'browser rendered bind options')
+        if not bind:omission+=1
+        seen.add(x['target']);x['bind']={'create_host_path':False}
+    require(seen==set(want),'browser rendered bind target set')
+    # config --format json doubles dollar signs for round-trip serialization.
+    # Only the one exact fixed command's known form is admissible.
+    command=expected['command'];require(type(command) is list and len(command)==1 and command[0].count('$(id -u)')==1,'browser fixed command source')
+    escaped=[command[0].replace('$(id -u)','$$(id -u)',1)]
+    observed=actual['command'];require(observed==command or observed==escaped,'browser rendered idle command')
+    checked['services']['browser']['command']=deepcopy(command)
+    return checked,{'explicit_source_no_create':True,'existing_owned_readonly_bind_sources':True,'rendered_omitted_create_host_path_count':omission,'rendered_fixed_idle_dollar_escape':observed==escaped,'projection_only_for_validation':True,'original_model_used_for_up':True}
+
 class BrowserRun(v10.Run):
     def __init__(self,args,manifest,outer_start,seccomp):
         self.expected_envelope=args.envelope;self.envelope_identity=args.envelope_identity
@@ -57,14 +92,18 @@ class BrowserRun(v10.Run):
             raise
 
     def configuration(self):
-        data=json.loads(self.cc(['config','--format','json'],'compose-config').stdout)
+        model_path=self.runtime/'compose.json';require(model_path.is_file() and not model_path.is_symlink() and model_path.resolve()==model_path,'browser source model path')
+        original=model_path.read_bytes();source=bc.strict_json(original)
+        require(source==self.model,'browser source model bytes differ from generated model')
+        data=bc.strict_json(self.cc(['config','--format','json'],'compose-config').stdout)
+        require(model_path.read_bytes()==original,'browser source model changed during config render')
+        checked,normalization=project_browser_rendered_config(source,data,self.runtime)
         # Strict actual references first; project only the validated image names back to
         # original V3 pins for the unchanged security/topology validator.
-        checked=deepcopy(data)
         for name,expected in [('app',REDMINE),('db',POSTGRES),('client',PYTHON_IMAGE),('browser',IMAGE)]:
             x=checked['services'][name];require(x['image']==self.reference_by_service[name] and x.get('platform')=='linux/amd64' and x['pull_policy']=='never','offline compose image/architecture/pull mismatch');x['image']=expected
         own_model(checked,self.marker,self.gateway,self.runtime)
-        put(self.result/'compose-isolation.json',{'project':data['name'],'services':{k:{'image':v['image'],'ports':v.get('ports',[]),'networks':list(v['networks']),'pull_policy':v['pull_policy']} for k,v in data['services'].items()},'networks':data['networks'],'volume_names':sorted(data['volumes'])})
+        put(self.result/'compose-isolation.json',{'project':data['name'],'services':{k:{'image':v['image'],'ports':v.get('ports',[]),'networks':list(v['networks']),'pull_policy':v['pull_policy']} for k,v in data['services'].items()},'networks':data['networks'],'volume_names':sorted(data['volumes']),'known_renderer_projection':normalization,'source_model_sha256':sha(original)})
 
     def browser_fields(self,cid):
         def projection(field):

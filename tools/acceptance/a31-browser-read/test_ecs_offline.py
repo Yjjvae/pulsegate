@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pure fixtures; no Docker, image load, network, host identity or live browser."""
-import ast,copy,hashlib,json,tarfile,tempfile,types,unittest
+import ast,copy,hashlib,json,os,subprocess,sys,tarfile,tempfile,types,unittest
 from pathlib import Path
 from unittest.mock import patch
 import ecs_offline_images as o
@@ -104,14 +104,41 @@ class OfflineTests(unittest.TestCase):
   from test_integration import make_model,M,G
   with tempfile.TemporaryDirectory() as td:
    root=Path(td);runtime=root/'runtime';model=make_model(runtime);refs={'app':alias('redmine'),'db':alias('postgres'),'client':alias('python'),'browser':o.BROWSER}
+   for name in ('browser-inputs','browser-wheelhouse'):
+    q=runtime/name;q.mkdir(mode=0o755);q.chmod(0o755)
    for name,ref in refs.items():model['services'][name]['image']=ref;model['services'][name]['platform']='linux/amd64'
-   x=types.SimpleNamespace(reference_by_service=refs,marker=M,gateway=G,runtime=runtime,result=root)
-   x.cc=lambda args,gate:types.SimpleNamespace(stdout=json.dumps(model))
+   p=runtime/'compose.json';p.write_text(json.dumps(model));source_bytes=p.read_bytes()
+   x=types.SimpleNamespace(reference_by_service=refs,marker=M,gateway=G,runtime=runtime,result=root,model=model)
+   normalized=copy.deepcopy(model)
+   # Actual synthetic Compose 2.40.3 full JSON render shape (not historical ECS raw output).
+   for v in normalized['services']['browser']['volumes']:v['bind']={}
+   cmd=normalized['services']['browser']['command'][0]
+   normalized['services']['browser']['command']=[cmd.replace('$(id -u)','$$(id -u)',1)]
+   untouched=copy.deepcopy(normalized);x.cc=lambda args,gate:types.SimpleNamespace(stdout=json.dumps(normalized))
+   with self.assertRaises((r.v10.GateError,ValueError,TypeError)):r.own_model(normalized,M,G,runtime) # original gate not relaxed
    r.BrowserRun.configuration(x)
-   self.assertEqual(json.loads((root/'compose-isolation.json').read_text())['services']['app']['image'],refs['app'])
+   projection=json.loads((root/'compose-isolation.json').read_text())
+   self.assertEqual(projection['services']['app']['image'],refs['app'])
+   self.assertEqual(projection['known_renderer_projection']['rendered_omitted_create_host_path_count'],2)
+   self.assertTrue(projection['known_renderer_projection']['rendered_fixed_idle_dollar_escape'])
+   self.assertEqual(p.read_bytes(),source_bytes);self.assertEqual(normalized,untouched)
+   # Source exact explicit false and unchanged command also remains admissible in synthetic fixture.
+   x.cc=lambda args,gate:types.SimpleNamespace(stdout=json.dumps(model));r.BrowserRun.configuration(x)
    for name,field,value in [('app','image','redmine:latest'),('db','pull_policy','always'),('browser','platform','linux/arm64'),('browser','ports',[{'target':8080}]),('client','cap_add',['SYS_ADMIN'])]:
-    z=copy.deepcopy(model);z['services'][name][field]=value;x.cc=lambda args,gate:types.SimpleNamespace(stdout=json.dumps(z))
+    z=copy.deepcopy(normalized);z['services'][name][field]=value;x.cc=lambda args,gate:types.SimpleNamespace(stdout=json.dumps(z))
     with self.assertRaises((r.v10.GateError,ValueError,TypeError)):r.BrowserRun.configuration(x)
+   original_browser=model['services']['browser']
+   for mutate in [lambda b:b['volumes'][0].update(bind={}),lambda b:b['volumes'][0]['bind'].update(create_host_path=True),lambda b:b['volumes'][0]['bind'].update(create_host_path=0),lambda b:b.update(command=['sleep 86400']),lambda b:b['volumes'][0].update(read_only=1)]:
+    bad=copy.deepcopy(model);mutate(bad['services']['browser'])
+    with self.assertRaises(r.v10.GateError):r.project_browser_rendered_config(bad,normalized,runtime)
+   for mutate in [lambda b:b['volumes'][0].update(bind={'create_host_path':True}),lambda b:b['volumes'][0].update(bind={'create_host_path':0}),lambda b:b['volumes'][0].update(bind={'propagation':'rshared'}),lambda b:b['volumes'][0].pop('bind'),lambda b:b['volumes'][0].update(read_only=False),lambda b:b['volumes'][0].update(source='/var/run/docker.sock'),lambda b:b['volumes'][0].update(consistency='cached'),lambda b:b['volumes'][1].update(target='/inputs'),lambda b:b.update(command=['test "$$$(id -u)" -ge 1000; exec sleep 86400']),lambda b:b.update(command=['sleep 86400'])]:
+    bad=copy.deepcopy(normalized);mutate(bad['services']['browser'])
+    with self.assertRaises(r.v10.GateError):r.project_browser_rendered_config(model,bad,runtime)
+   # Existing distinct canonical owned sources, not permission to create a missing source.
+   missing=Path(original_browser['volumes'][0]['source']);missing.rmdir()
+   with self.assertRaises((r.v10.GateError,OSError)):r.project_browser_rendered_config(model,normalized,runtime)
+   missing.symlink_to(runtime/'browser-wheelhouse',target_is_directory=True)
+   with self.assertRaises(r.v10.GateError):r.project_browser_rendered_config(model,normalized,runtime)
  def test_business_cleanup_methods_identical(self):
   def methods(path):
    x=ast.parse(path.read_bytes());c=next(z for z in x.body if isinstance(z,ast.ClassDef) and z.name=='BrowserRun')
@@ -131,4 +158,41 @@ class OfflineTests(unittest.TestCase):
     with self.assertRaises(r.v10.GateError):r.host_preflight(x)
     x=args();x.budget_seconds=2699
     with self.assertRaises(r.v10.GateError):r.host_preflight(x)
-if __name__=='__main__':unittest.main(verbosity=2)
+def synthetic_config_smoke():
+    """Optional real Compose JSON serialization, never a daemon or workload test."""
+    from test_integration import M,G
+    os.umask(0o077)
+    docker=r.binary_identity('/usr/bin/docker')
+    with tempfile.TemporaryDirectory(prefix='a31-compose-only-') as td:
+        d=Path(td).resolve();runtime=d/'runtime'
+        with patch.object(r.v10.secrets,'token_hex',side_effect=lambda n:'a'*(n*2)),patch.object(r.v10.secrets,'token_urlsafe',side_effect=lambda n:'synthetic-fixture-only-'+'x'*n):
+            _,model,_=r.v10.create_runtime(runtime,M,G)
+        for name in ('browser-inputs','browser-wheelhouse'):
+            path=runtime/name;path.mkdir(mode=0o755);path.chmod(0o755)
+        (runtime/r.SECCOMP).write_text('{"defaultAction":"SCMP_ACT_ERRNO"}')
+        model['services']['browser']=r.service(runtime)
+        refs={'app':alias('redmine'),'db':alias('postgres'),'client':alias('python'),'browser':o.BROWSER}
+        for name,ref in refs.items():model['services'][name]['image']=ref;model['services'][name]['platform']='linux/amd64'
+        r.v10.put(runtime/'compose.json',model);source_bytes=(runtime/'compose.json').read_bytes()
+        sock=d/'nonexistent-docker.sock';r.require(not sock.exists(),'synthetic socket must not exist')
+        env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':str(runtime),'DOCKER_CONFIG':str(runtime/'docker-config'),'DOCKER_HOST':'unix://'+str(sock),'LANG':'C.UTF-8'}
+        ver=subprocess.run([docker,'compose','version'],env=env,cwd=runtime,text=True,capture_output=True,timeout=10)
+        r.require(ver.returncode==0 and ver.stdout.strip().startswith('Docker Compose version 2.40.3'),'synthetic Compose version mismatch')
+        cmd=[docker,'compose','--project-directory',str(runtime),'--project-name',M,'-f',str(runtime/'compose.json')]
+        calls=[]
+        def cc(args,gate):
+            r.require(args==['config','--format','json'] and gate=='compose-config' and not calls,'unexpected synthetic Compose invocation')
+            calls.append(gate)
+            p=subprocess.run(cmd+args,env=env,cwd=runtime,capture_output=True,text=True,timeout=15)
+            r.require(p.returncode==0,'synthetic Compose config failed')
+            return p
+        result=d/'result';result.mkdir(mode=0o700)
+        obj=types.SimpleNamespace(reference_by_service=refs,marker=M,gateway=G,runtime=runtime,result=result,model=model,cc=cc)
+        r.BrowserRun.configuration(obj)
+        projection=json.loads((result/'compose-isolation.json').read_text())['known_renderer_projection']
+        r.require(len(calls)==1 and (runtime/'compose.json').read_bytes()==source_bytes and projection['rendered_omitted_create_host_path_count']==2 and projection['rendered_fixed_idle_dollar_escape'] is True,'synthetic actual normalized shape changed')
+        print(json.dumps({'synthetic_full_model_gate_pass':True,'compose_version':ver.stdout.strip(),'config_rc':0,'invocations':len(calls),'known_renderer_projection':projection,'nonexistent_docker_socket_used':True,'original_model_untouched':True,'actual_ECS_or_browser_run':False},sort_keys=True))
+
+if __name__=='__main__':
+    if sys.argv[1:]==['--synthetic-config']:synthetic_config_smoke()
+    else:unittest.main(verbosity=2)
