@@ -6,7 +6,7 @@
 
 [验收计划 #54](https://github.com/Yjjvae/pulsegate/pull/54) 已合入 `cda250d`。后续 [PR #55](https://github.com/Yjjvae/pulsegate/pull/55) 明确了[双线分工](acceptance-plan.md)，两线从 `a04bf98` 建立初始对照。版本号为计划目标，尚未发布。
 
-- **A 线（部署与验收）** 负责 v2.0。[A0 首轮记录](benchmarks/a0-acceptance-baseline.md)锁定候选 `b7c5102`，历史 Redmine 匿名测试工单回读预检和文档复审见 [PR #56](https://github.com/Yjjvae/pulsegate/pull/56)。**A1 通过（独立复审）**：[WSL 正确性及拥挤环境参考](benchmarks/a1-wsl-local-baseline.md)四套 CTest 共 647 次测试通过；[ECS 同机回归和性能验收](benchmarks/a1-ecs-baseline.md)的 96 轮代理及 6 轮独立直连均有效，代理共 1,833,896 个逐字节正确完整 200、零 HTTP/正文/传输错误，初末直连中位变化 −0.37%，未触发预设性能复测阈值。默认镜像由构建输入等价的独立 CI 新构建（实际 SHA `1ea7d8d`）完成真实代理冒烟，不是 `b7c5102` 的精确检出或 ECS 新镜像。两次 ECS 镜像尝试失败和准备方案未执行的边界已留证。下一步是 **A2 日志与 Redis 开销**，尚未开始；A3 真实业务鉴权、写入、双实例、恢复与共享配额兼容回退、A4 最终发布门禁仍待完成，尚无 v2.0 发布结论。
+- **A 线（部署与验收）** 负责 v2.0。[A0 首轮记录](benchmarks/a0-acceptance-baseline.md)锁定候选 `b7c5102`，历史 Redmine 匿名测试工单回读预检和文档复审见 [PR #56](https://github.com/Yjjvae/pulsegate/pull/56)。**A1 通过（独立复审）**：[WSL 正确性及拥挤环境参考](benchmarks/a1-wsl-local-baseline.md)四套 CTest 共 647 次测试通过；[ECS 同机回归和性能验收](benchmarks/a1-ecs-baseline.md)的 96 轮代理及 6 轮独立直连均有效，代理共 1,833,896 个逐字节正确完整 200、零 HTTP/正文/传输错误，初末直连中位变化 −0.37%，未触发预设性能复测阈值。默认镜像由构建输入等价的独立 CI 新构建（实际 SHA `1ea7d8d`）完成真实代理冒烟，不是 `b7c5102` 的精确检出或 ECS 新镜像。两次 ECS 镜像尝试失败和准备方案未执行的边界已留证。**A2 通过（独立实证复算）**：[日志复测](benchmarks/a2-logging-cost.md) 26/26 有效；历史 WSL +8.192 ms 尾延迟均值差本轮未复现，候选 info 较 critical 的 CPU 中位增加 4.20 个百分点，完整响应 P99 中位 +0.028 ms。[Redis 开销](benchmarks/a2-redis-cost.md) 18/18 有效（15 计量、3 独立故障），同一 Redis ON 制品运行 OFF/ON 时完整成功吞吐中位 −2.98%、完整 P99 +8.77%、TTFB P99 +98.0%、gateway CPU +24.78 个百分点；默认 64 自然组观察到 busy，受控故障后挂起归零，超时仍可能执行扣减，不自动重试。首次准备失败与全新重试均保留证据，无正式轮次被删，两轴均未触发交替复测，不混入 T 线改动。下一步 **A3.0 部署 CI**，随后 A3 真实业务鉴权、写入、双实例、恢复与共享配额兼容回退、A4 最终发布门禁；尚无 v2.0 发布结论。
 - **T 线（核心开发）** 负责 v2.1 性能探索。先按 T0、T1 复现并定位小响应延迟。优化在独立 `perf/*` 分支进行，v2.0 发布前暂缓合入 `main`。影响 v2.0 的正确性修复单独提 PR。
 
 ## 主线状态
@@ -20,7 +20,7 @@ P0 至 P5 已合入 `main`。P5 对应 [共享限流接口 #48](https://github.c
 | P4 日志与监控 | [#46](https://github.com/Yjjvae/pulsegate/pull/46)、[#47](https://github.com/Yjjvae/pulsegate/pull/47) | [日志开销](benchmarks/p4-logging.md)、[代理指标](benchmarks/p4-proxy-baseline.md) |
 | P5 共享路由配额 | [#48](https://github.com/Yjjvae/pulsegate/pull/48)、[#49](https://github.com/Yjjvae/pulsegate/pull/49) | [双网关与故障降级](benchmarks/p5-redis-quota.md) |
 
-开启访问日志后的尾延迟仍由[现行 A2](acceptance-plan.md)复核。历史 D4 使用当时主线网关源码 `7208b23` 做单机发布、回退和[监控与双网关复测](pulsegate-remote-plan.md#d4)，不等于已验收当前主线。D3 工具已通过 [PR #43](https://github.com/Yjjvae/pulsegate/pull/43) 合入主线，D4 可选监控已通过 [PR #52](https://github.com/Yjjvae/pulsegate/pull/52) 合入主线。[D3 演练记录](pulsegate-remote-plan.md#d3)覆盖 P3 镜像和 08B 故障复测，P5 的 Redis 双网关实验使用独立编排。远端独立检出、目录和交接证据按[现行远端规范](pulsegate-remote-plan.md#remote-layout)、[归档字段](pulsegate-remote-plan.md#remote-evidence)。P6/P7 尚未实施，其延期方案仅见[现行验收计划](acceptance-plan.md#deferred-plans)。
+开启访问日志尾延迟及共享检查开销已由[现行 A2 双轴](acceptance-plan.md#a2-cost)复核；对应 T4 是否优化待后续证据，不在 A2 修改产品。历史 D4 使用当时主线网关源码 `7208b23` 做单机发布、回退和[监控与双网关复测](pulsegate-remote-plan.md#d4)，不等于已验收当前主线。D3 工具已通过 [PR #43](https://github.com/Yjjvae/pulsegate/pull/43) 合入主线，D4 可选监控已通过 [PR #52](https://github.com/Yjjvae/pulsegate/pull/52) 合入主线。[D3 演练记录](pulsegate-remote-plan.md#d3)覆盖 P3 镜像和 08B 故障复测，P5 的 Redis 双网关实验使用独立编排。远端独立检出、目录和交接证据按[现行远端规范](pulsegate-remote-plan.md#remote-layout)、[归档字段](pulsegate-remote-plan.md#remote-evidence)。P6/P7 尚未实施，其延期方案仅见[现行验收计划](acceptance-plan.md#deferred-plans)。
 
 [文档整理 #51](https://github.com/Yjjvae/pulsegate/pull/51) 以 `ecbf83e` 为基线。默认 Debug 通过 161/161，启用 Redis 的 Debug 通过 162/162。按[联调步骤](development.md#本地联调)验证了两个上游轮流返回完整正文，默认和双网关 Compose 配置均通过校验。
 
@@ -33,6 +33,7 @@ P0 至 P5 已合入 `main`。P5 对应 [共享限流接口 #48](https://github.c
 文档生命周期整理见 [PR #57](https://github.com/Yjjvae/pulsegate/pull/57)。
 
 A1 验收证据归档见 [PR #59](https://github.com/Yjjvae/pulsegate/pull/59)。
+A2 验收证据归档见 [PR #60](https://github.com/Yjjvae/pulsegate/pull/60)。
 
 接手检查、构建、诊断和当前 CI 用法按[项目开发约定](../AGENTS.md)与[开发指南](development.md)，主线变更以[变更记录](../CHANGELOG.md)为准。避免在交接文档中复制命令和验收规则，现行计划更新后仍以相应唯一入口为准。
 
@@ -137,7 +138,7 @@ A1 验收证据归档见 [PR #59](https://github.com/Yjjvae/pulsegate/pull/59)�
 
 - 以 PR 08B 的 `b04b6be` 为起点。先补三项测试，旧版五项日志测试中两项失败。直接调用会保留查询参数，热更新还会改变排队记录的格式。现在按提交时配置过滤和格式化，spdlog 独立线程池负责排队和写出。队满丢新，保留每次提交的返回值和现有指标。
 - Debug、ASan/UBSan、TSan 各 152/152。用 `ctest --preset debug -R 'AsyncLoggerTest|ConfigCliTest' --repeat until-fail:20 --output-on-failure --no-tests=error` 复测 120/120。Go 工具单测通过。Release 复跑六组代理诊断，本地 Compose 停 A 的 56 次业务请求均返回完整 200，已清理演练容器和网络。
-- 见[访问日志性能对照](benchmarks/p4-logging.md)及[慢输出复盘](incident-reviews.md#pr-09)。开启日志的 4 KiB 复用对照中，四轮 P99 的均值增加约 8.19 ms。当时建议在独立机器复核；现由 [A2](acceptance-plan.md) 统一安排，不是当前合入旧 PR 的待办。
+- 见[访问日志性能对照](benchmarks/p4-logging.md)及[慢输出复盘](incident-reviews.md#pr-09)。开启日志的 4 KiB 复用对照中，四轮 P99 的均值增加约 8.19 ms。当时建议在独立机器复核；现已按 [A2-L](benchmarks/a2-logging-cost.md) 完成同机复测，原 WSL 约 +8.19 ms 的均值差本轮未复现，适用范围及资源成本另见该报告，不是当前合入旧 PR 的待办。
 
 ## P4 · PR 10 代理指标（2026-12-17）
 
