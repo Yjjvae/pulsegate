@@ -212,38 +212,48 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install deployment validation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-yaml
+
+      - name: Validate deployment scripts, Compose and monitoring config
+        run: bash .github/scripts/check-deployment.sh
 
       - name: Build and start demo
+        id: demo
         run: docker compose up --build -d
 
       - name: Verify routing and single-upstream failure
         run: |
           set -euo pipefail
-          cleanup() {
-            docker compose logs --no-color
-            docker compose down --volumes
-          }
-          trap cleanup EXIT
+          body=$(mktemp)
+          trap 'rm -f -- "$body"' EXIT
 
+          ready=false
           for attempt in {1..30}; do
-            if curl --fail --silent --show-error http://127.0.0.1:8080/livez; then
+            if curl --fail --silent --show-error --max-time 2 http://127.0.0.1:8080/livez; then
+              ready=true
               break
             fi
             sleep 1
           done
+          test "$ready" = true
           docker compose exec -T gateway test -s /usr/share/doc/pulsegate/spdlog.LICENSE
           docker compose exec -T gateway test -s /usr/share/doc/pulsegate/fmt.LICENSE
           docker compose exec -T gateway test -s /usr/share/doc/pulsegate/prometheus-cpp.LICENSE
           docker compose exec -T gateway pulsegate --check-config /etc/pulsegate/config.yaml
-          curl --fail --silent --show-error http://127.0.0.1:8080/api/first
-          curl --fail --silent --show-error http://127.0.0.1:8080/api/second
-          body=$(mktemp)
           check_request() {
             local status
             status=$(curl --silent --show-error --max-time 4 -o "$body" -w '%{http_code}' "http://127.0.0.1:8080/api/$1")
             test "$status" = 200
             printf 'hello from mock upstream\n' | cmp - "$body"
           }
+          check_request first
+          check_request second
           docker compose stop upstream-a &
           stopper=$!
           while kill -0 "$stopper" 2>/dev/null; do
@@ -260,4 +270,10 @@ jobs:
           grep -Fx 'pulsegate_upstream_pool_waiters 0' "$body"
           grep -F 'pulsegate_upstream_connect_duration_seconds_count{' "$body"
           grep -E '^pulsegate_proxy_duration_seconds_count [1-9][0-9]*$' "$body"
-          rm -f "$body"
+          /usr/bin/python3 -B deploy/monitoring/validate_dashboard.py --metrics "$body"
+
+      - name: Clean up demo
+        if: always() && steps.demo.outcome != 'skipped'
+        run: |
+          docker compose logs --no-color || true
+          docker compose down --volumes
