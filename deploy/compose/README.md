@@ -4,6 +4,10 @@
 
 远端独立检出路径、职责及结果归档按[目录布局](../../docs/pulsegate-remote-plan.md#remote-layout)和[交接证据规范](../../docs/pulsegate-remote-plan.md#remote-evidence)执行；开机前核对资源、额度、保留制品及验收目标。部署工具依赖 Linux、systemd、Docker Compose v2、Bash、flock、Git、Python 3、PyYAML 和 curl。运行 `python3 deploy/compose/test_release.py` 验证生成模板和正文检查。
 
+## CI 验证
+
+从源码根目录运行 `bash .github/scripts/check-deployment.sh`（Linux、Docker Compose v2、Docker daemon、系统 Python 3 和 `python3-yaml`）。它检查三个发布脚本语法、独立版本生成/校验/健康正文测试、默认/Redis/监控 Compose 配置，并使用监控编排指定的 Prometheus 镜像运行一次性离线语法检查容器；不启动发布服务，不连接 ECS，不使用业务凭据。普通非文档变更的 Docker CI 在此检查通过后，仍构建并运行默认 demo，核对完整代理正文、模拟上游停止后的持续请求及指标。仅文档变更仍按现有 CI scope 规则处理。此 CI 不能替代真实业务、双实例、恢复时长或兼容回退验收。
+
 ## 准备版本
 
 使用同一提交的干净独立检出，在构建机源码根目录运行。跨机先用 docker save/load 传输两个镜像并校验归档。分别记录被测源码和部署工具版本、两个实际镜像 ID/摘要、配置及校验值。保留上一版标签、镜像和配置，禁止复用标签覆盖旧镜像。
