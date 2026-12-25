@@ -1,0 +1,54 @@
+# Synthetic A3.5 only; rendered numeric loopback endpoints.
+daemon off;
+master_process on;
+worker_processes 4;
+pid nginx.pid;
+error_log stderr crit;
+events { worker_connections 512; }
+http {
+    access_log off;
+    sendfile off;
+    tcp_nodelay on;
+    tcp_nopush off;
+    keepalive_timeout 15s;
+    client_header_timeout 10s;
+    client_body_timeout 30s;
+    send_timeout 5s;
+    client_body_temp_path client-body;
+    proxy_temp_path proxy-temp;
+    upstream a35_fixture {
+        zone a35_fixture 64k;
+        server 127.0.0.1:{{UPSTREAM}} max_conns={{CLIENTS}};
+        keepalive {{IDLE}};
+        keepalive_requests 100;
+        keepalive_time 300s;
+        keepalive_timeout 60s;
+    }
+    server {
+        listen 127.0.0.1:{{LISTEN}};
+        server_name localhost;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host 127.0.0.1:{{UPSTREAM}};
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID $request_id;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 5s;
+        proxy_send_timeout 5s;
+        proxy_next_upstream off;
+        proxy_intercept_errors off;
+        proxy_redirect off;
+        proxy_cache off;
+        proxy_request_buffering on;
+        proxy_ignore_headers X-Accel-Buffering;
+        proxy_buffering {{BUFFERING}};
+        proxy_buffer_size 8k;
+        proxy_buffers 8 8k;
+        proxy_busy_buffers_size 16k;
+        proxy_max_temp_file_size 0;
+        location = /proxy/bench { proxy_pass http://a35_fixture; }
+        location = /healthz { proxy_pass http://a35_fixture; }
+        location / { deny all; }
+    }
+}

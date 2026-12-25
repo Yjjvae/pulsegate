@@ -1,0 +1,50 @@
+{
+  "execution_ready": false,
+  "pulsegate_commit": "2c695443a9acc9a338aa02ebf42b1cd8b8c5b55c",
+  "pulsegate_tree": "be4a67804c30012baf2462c3efdeb7f232973cc1",
+  "original_proxy_load_go_sha256": "1bff98ce6e151e7c0a63f289a79bbb70e34563f33d3fc944d1d7b2291e33d98f",
+  "validated_T2_1_driver_base_sha256": "eda7884e67df03de2174ef4148c23570ee052e2b1683e247b158c9fdce37bbf3",
+  "validated_host_observation_sha256": "2e909678115e052efd8b2d61d3e3feaa8640da6d8b88ba2747fa416b90d91056",
+  "previous_plan_sha256": "f7a8b293b5edafd852e3b2e35e0fc2d6b492598b4a14d33fb7dfb2f47d7b3699",
+  "nginx_candidate": {
+    "version": "1.30.9",
+    "channel": "stable",
+    "download_url": "https://nginx.org/download/nginx-1.30.9.tar.gz",
+    "signature_url": "https://nginx.org/download/nginx-1.30.9.tar.gz.asc",
+    "official_keys_url": "https://nginx.org/en/pgp_keys.html",
+    "git_tag": "release-1.30.9",
+    "git_tag_object": "2c6218d881659ebe84bcdcfe3cab197ae50a4381",
+    "git_commit": "21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25",
+    "git_tag_signature_status": "unsigned",
+    "tar_sha256": null,
+    "validated_signer_fingerprint": null,
+    "actual_build_sha256": null
+  },
+  "previous_v2_offline_validation": {
+    "manifest_sha256": "e8fd869304310a03ab7319a16def79cfcbbcea69fe73a38cc71f2a110a6978ff",
+    "environment": "WSL, not target ECS",
+    "go_version": "go1.26.8 linux/amd64",
+    "go_unit_tests_passed": 3,
+    "go_build_rc": 0,
+    "local_check_binary_sha256": "db225ae8c43aeb13d8fa796a99dc18da864593b2473a4a13347d2794ed4f2b75",
+    "local_check_binary_executed": false,
+    "python_pure_tests_passed": 17,
+    "shell_syntax_rc": 0,
+    "target_go_1_22_2_validated": false,
+    "runtime_experiment_executed": false
+  },
+  "current_v3_offline_validation": {
+    "pretest_manifest_sha256": "27ce6cdba5c546fc4cef63539c33c72cb122710c91670c0f5af6579993e9900b",
+    "environment": "WSL, not target ECS",
+    "go_version": "go1.26.8 linux/amd64",
+    "go_unit_tests_passed": 4,
+    "go_build_rc": 0,
+    "local_check_binary_sha256": "2350579b1704d10b2d648cee55939f00713489f47ea5a198c929566248c95f98",
+    "local_check_binary_executed": false,
+    "python_pure_tests_passed": 25,
+    "schedule_byte_compare_rc": 0,
+    "shell_syntax_rc": 0,
+    "target_go_1_22_2_validated": false,
+    "runtime_experiment_executed": false
+  }
+}
