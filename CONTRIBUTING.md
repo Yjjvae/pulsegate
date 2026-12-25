@@ -2,17 +2,17 @@
 
 ## 开发流程
 
-1. 从最新 `main` 创建短生命周期分支；
-2. 在本地完成实现、测试和文档；
-3. 检查差异中没有密钥、构建产物和无关修改；
-4. 使用语义化提交信息；
-5. 按[开发约定](AGENTS.md)由维护者推送和创建 Pull Request；自动化助手仅在明确授权后执行推送、创建 PR、检查远端 CI 或合并；
-6. 按实际改动适用的 [CI 分流与检查规则](docs/development.md#ci-如何选择检查)核对结果后再合并。正式发布需另外满足[发布验收计划](docs/acceptance-plan.md)的完整质量门禁。
+1. 从最新远端 `main` 或明确的前置分支创建独立 worktree 和短生命周期分支，不改动原工作区；
+2. 在独立工作区完成每个可复现阶段的实现、测试和文档；
+3. 检查差异中没有密钥、构建产物、私密原始证据和无关修改；公开安全工具、合成测试数据及复现锁定清单可随阶段提交；
+4. 每个可复现阶段验证后使用语义化提交信息单独提交，在获授权后推送；远端按记录的完整 commit SHA 检出并核对；
+5. 按[开发约定](AGENTS.md)由维护者推送和创建 Pull Request；自动化助手按用户授权推进阶段与 PR；
+6. 按实际改动适用的 [CI 分流与检查规则](docs/development.md#ci-如何选择检查)核对结果，适用验收通过并由维护者明确决定后才合入 `main`。正式发布需另外满足[发布验收计划](docs/acceptance-plan.md)的完整质量门禁。
 
 ```bash
-git switch main
-git pull --ff-only
-git switch -c fix/proxy-timeout
+git fetch origin main
+git worktree add -b fix/proxy-timeout ../pulsegate-proxy-timeout origin/main
+cd ../pulsegate-proxy-timeout
 
 cmake --preset debug
 cmake --build --preset debug
