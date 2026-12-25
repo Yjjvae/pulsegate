@@ -214,6 +214,19 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
                 }
                 UpstreamConfig parsed;
                 readScalar(upstream, "name", prefix + ".name", parsed.name, errors);
+                if (const auto node = upstream["public_authority"]; node.IsDefined()) {
+                    if (!node.IsScalar()) {
+                        errors.push_back(
+                            {prefix + ".public_authority", "must be an HTTP authority"});
+                    } else {
+                        auto canonical = canonicalPublicAuthority(node.Scalar());
+                        if (!canonical)
+                            errors.push_back(
+                                {prefix + ".public_authority", "invalid HTTP authority"});
+                        else
+                            parsed.proxy_limits.public_authority = std::move(canonical);
+                    }
+                }
                 readMilliseconds(upstream, "connect_timeout_ms", prefix + ".connect_timeout_ms",
                                  parsed.proxy_limits.connect_timeout, errors);
                 readMilliseconds(upstream, "response_timeout_ms", prefix + ".response_timeout_ms",
@@ -356,6 +369,9 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
         }
         if (upstream.endpoints.empty())
             errors.push_back({prefix + ".endpoints", "must not be empty"});
+        if (upstream.proxy_limits.public_authority &&
+            !canonicalPublicAuthority(*upstream.proxy_limits.public_authority))
+            errors.push_back({prefix + ".public_authority", "invalid HTTP authority"});
         positive(prefix + ".max_connections_per_endpoint",
                  upstream.proxy_limits.pool_limits.max_connections);
         if (upstream.proxy_limits.connect_timeout.count() <= 0)
@@ -523,7 +539,8 @@ std::vector<std::string> ConfigManager::staticChanges(const Config& before, cons
         if (left.name != right.name || left.endpoints.size() != right.endpoints.size()) {
             return false;
         }
-        if (left.proxy_limits.connect_timeout != right.proxy_limits.connect_timeout ||
+        if (left.proxy_limits.public_authority != right.proxy_limits.public_authority ||
+            left.proxy_limits.connect_timeout != right.proxy_limits.connect_timeout ||
             left.proxy_limits.response_timeout != right.proxy_limits.response_timeout ||
             left.proxy_limits.downstream_write_timeout !=
                 right.proxy_limits.downstream_write_timeout ||

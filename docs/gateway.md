@@ -40,6 +40,43 @@ GET 或 HEAD 如果会修改业务状态，重复执行有风险。详见[故障
 前者可返回 504，后者记一次探测失败。已进入系统解析器的调用可能继续占用后台线程，
 迟到结果会被忽略。没有可用备用端点、重试失败或总期限耗尽时，客户端仍可能收到 502 或 504。见[故障复盘](incident-reviews.md#pr-08a)。
 
+<a id="public-authority"></a>
+
+### 对外 HTTP authority（可选）
+
+同一应用有多个上游实例、需要用应用生成的绝对重定向时，可为该上游组显式配置唯一的对外地址：
+
+```yaml
+upstreams:
+  - name: app
+    endpoints: ["app-a:3000", "app-b:3000"]
+    public_authority: "gateway.example:8080"
+routes:
+  - path_prefix: /
+    upstream: app
+```
+
+该组要求 origin-form 路径形态（以 `/` 开头、不含未编码的 `#` 或反斜线），
+并提供唯一、与配置规范化后相同的 `Host`。不匹配、缺失、重复或无效时返回 400，不选择端点、建连或计为上游失败。
+路由和限流仍按原有顺序执行。其他路由不受此组匹配策略影响；HTTP/1.1 全局拒绝缺失、空白
+或重复 Host（HTTP/1.0 未配置此组时仍可省略 Host）。
+
+配置及匹配采用 ASCII DNS 名（包括 IDNA A-label）、严格 IPv4 或带方括号的 IPv6，
+可带 1–65535 的十进制端口。DNS 大小写不敏感，IPv6 规范化，显式 HTTP 默认端口 80
+与省略端口等价；非默认端口需匹配。不接受尾随 DNS 点、空标签、模糊数字地址写法、
+非规范前导零端口、IPv6 zone ID、userinfo、scheme、路径、编码空白或其他 URI 后缀。
+当前网关仅提供 HTTP，本字段不是 TLS 终止或任意代理链信任配置，变更须重启。
+
+上游 `Host` 仍指向实际选中的端点；配置成功后只重建一个可信 `X-Forwarded-Host`，
+值来自配置而非客户端任意转发头。未配置时不生成该字段，维持默认的端点 Host。
+两种模式都剥离来客的 `Forwarded`、`X-Forwarded-Host`、`X-Forwarded-Port`、
+`X-Forwarded-Ssl`、`X-Forwarded-Scheme`、`X-Forwarded-Protocol`，并按原策略重建
+`X-Forwarded-For`、`X-Forwarded-Proto`（HTTP）和 `X-Request-Id`。
+上述固定字段的连字符/下划线混写也剥离，以防 CGI/Rack 风格服务端将它们映射成同一环境变量。
+这是防止客户端伪造对外地址/协议的边界，不代表支持信任入站代理声明。其余应用私有头
+（包括不属于这组固定字段的下划线头）仍按原 hop-by-hop 规则处理。不会重写应用响应的
+`Location`，也不修改独立健康探测的 Host；应用须实际使用可信的转发头生成对外 URL。
+
 ### 验证连接复用
 
 手工验证连接复用时，将[本地示例](../config/pulsegate.example.yaml)复制为 `config/pulsegate.local.yaml`，仅保留 `127.0.0.1:9001` 端点。

@@ -178,6 +178,7 @@ TEST(ConfigLoaderTest, LoadsTypedYamlAndAppliesDefaults) {
     EXPECT_EQ(config.global_rate_limit->requests_per_second, 200.0);
     ASSERT_EQ(config.upstreams.size(), 1U);
     EXPECT_EQ(config.upstreams.front().endpoints.size(), 2U);
+    EXPECT_FALSE(config.upstreams.front().proxy_limits.public_authority);
     EXPECT_EQ(config.upstreams.front().proxy_limits.downstream_write_timeout,
               std::chrono::milliseconds(345));
     ASSERT_EQ(config.routes.size(), 1U);
@@ -185,6 +186,28 @@ TEST(ConfigLoaderTest, LoadsTypedYamlAndAppliesDefaults) {
     EXPECT_TRUE(config.routes.front().rate_limit->per_client);
     EXPECT_EQ(config.routes.front().rate_limit->burst, 20.0);
     EXPECT_EQ(config.logging.format, "json");
+}
+
+TEST(ConfigLoaderTest, LoadsAndCanonicalizesPublicAuthorityOptIn) {
+    auto yaml = std::string(kValidConfig);
+    yaml.insert(yaml.find("    connect_timeout_ms:"),
+                "    public_authority: \"Gateway.TEST:80\"\n");
+    ConfigFile file{std::move(yaml)};
+    const auto config = ConfigLoader{}.loadFromFile(file.path());
+    const auto& authority = config.upstreams.at(0).proxy_limits.public_authority;
+    ASSERT_TRUE(authority);
+    EXPECT_EQ(*authority, "gateway.test");
+}
+
+TEST(ConfigLoaderTest, RejectsInvalidPublicAuthorityConfiguration) {
+    for (const auto value : {"null", "[]", R"("")", R"("http://gateway.test")",
+                             R"("gateway.test:65536")", R"("gateway.test,evil.test")"}) {
+        auto yaml = std::string(kValidConfig);
+        yaml.insert(yaml.find("    connect_timeout_ms:"),
+                    std::string("    public_authority: ") + value + "\n");
+        ConfigFile file{std::move(yaml)};
+        EXPECT_THROW((void)ConfigLoader{}.loadFromFile(file.path()), ConfigValidationError);
+    }
 }
 
 TEST(ConfigLoaderTest, ReturnsAllMeaningfulValidationErrors) {
@@ -257,6 +280,17 @@ TEST(ConfigManagerTest, PublishesDynamicChangeButKeepsSnapshotOnStaticChange) {
     const auto fourth_result = fourth.get_future().get();
     EXPECT_FALSE(fourth_result.published);
     EXPECT_EQ(fourth_result.restart_required, std::vector<std::string>{"routes[0]"});
+    changed = std::string(kValidConfig);
+    changed.insert(changed.find("    connect_timeout_ms:"),
+                   "    public_authority: gateway.test:3000\n");
+    file.write(changed);
+    std::promise<ConfigReloadResult> fifth;
+    manager->requestReload(
+        [&fifth](ConfigReloadResult result) { fifth.set_value(std::move(result)); });
+    const auto fifth_result = fifth.get_future().get();
+    EXPECT_FALSE(fifth_result.published);
+    EXPECT_EQ(fifth_result.restart_required, std::vector<std::string>{"upstreams[0]"});
+    EXPECT_FALSE(manager->snapshot()->value.upstreams.front().proxy_limits.public_authority);
     manager.reset();
     guard.reset();
     runner.join();

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "pulsegate/http/circuit_breaker.h"
@@ -36,6 +37,9 @@ struct ProxyLimits {
     std::size_t max_in_flight_requests{1024};
     std::chrono::seconds overload_retry_after{1};
     bool count_5xx_as_health_failure{true};
+    // When configured, accept only this canonical public HTTP authority and
+    // synthesize X-Forwarded-Host; the upstream Host still names the endpoint.
+    std::optional<std::string> public_authority{};
 };
 
 enum class ProxyState {
@@ -75,7 +79,8 @@ enum class ProxyError {
     Overloaded,
     Cancelled,
     LocalFailure,
-    UnsupportedRequest
+    UnsupportedRequest,
+    InvalidAuthority
 };
 
 struct ProxyResult {
@@ -89,9 +94,12 @@ struct ProxyResult {
     int sent_status{0};
 };
 
-[[nodiscard]] std::string serializeUpstreamRequest(const HttpRequest& request,
-                                                   const UpstreamEndpoint& upstream,
-                                                   const RequestContext& context);
+// Canonical HTTP authority: DNS name, IPv4 or bracketed IPv6, optional port.
+// A default HTTP port is omitted. Invalid/ambiguous names return nullopt.
+[[nodiscard]] std::optional<std::string> canonicalPublicAuthority(std::string_view authority);
+[[nodiscard]] std::string serializeUpstreamRequest(
+    const HttpRequest& request, const UpstreamEndpoint& upstream, const RequestContext& context,
+    std::optional<std::string_view> public_authority = std::nullopt);
 [[nodiscard]] HttpResponse makeProxyErrorResponse(ProxyError error);
 
 // One transaction, serialized by the downstream Session executor.

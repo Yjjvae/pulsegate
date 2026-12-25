@@ -195,8 +195,17 @@ ParseResult HttpParser::parseHeader(std::string_view line) {
 }
 
 ParseResult HttpParser::finishHeaders() {
-    if (request_.version_major == 1 && request_.version_minor == 1 &&
-        !request_.headers.contains("host")) {
+    // Never combine duplicate Host fields into one authority.
+    std::size_t host_count = 0;
+    bool empty_host = false;
+    for (const auto& header : request_.headers.entries()) {
+        if (header.name == "host") {
+            ++host_count;
+            empty_host = header.value.empty();
+        }
+    }
+    if (host_count > 1 || (request_.version_major == 1 && request_.version_minor == 1 &&
+                           (host_count == 0 || empty_host))) {
         return ParseResult::BadRequest;
     }
     if (request_.headers.contains("transfer-encoding")) {

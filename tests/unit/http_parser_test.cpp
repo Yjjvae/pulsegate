@@ -78,6 +78,28 @@ TEST(HttpParserTest, RejectsHttp11RequestWithoutHost) {
     EXPECT_EQ(parser.parse(input), ParseResult::BadRequest);
 }
 
+TEST(HttpParserTest, RejectsDuplicateAndEmptyHttp11Host) {
+    for (const auto text :
+         {"GET / HTTP/1.1\r\nHost: one\r\nHoSt: one\r\n\r\n",
+          "GET / HTTP/1.1\r\nHost: one\r\nHost: two\r\n\r\n", "GET / HTTP/1.1\r\nHost: \t\r\n\r\n",
+          "GET / HTTP/1.0\r\nHost: one\r\nHost: one\r\n\r\n"}) {
+        Buffer input;
+        HttpParser parser;
+        input.append(text);
+        EXPECT_EQ(parser.parse(input), ParseResult::BadRequest);
+    }
+}
+
+TEST(HttpParserTest, PreservesHttp10WithoutHostAndHttp11WithOneHost) {
+    for (const auto text :
+         {"GET / HTTP/1.0\r\n\r\n", "GET / HTTP/1.1\r\nHost: REAL.example:8080\r\n\r\n"}) {
+        Buffer input;
+        HttpParser parser;
+        input.append(text);
+        EXPECT_EQ(parser.parse(input), ParseResult::Complete);
+    }
+}
+
 TEST(HttpParserTest, RejectsMalformedRequestLine) {
     Buffer input;
     HttpParser parser;
