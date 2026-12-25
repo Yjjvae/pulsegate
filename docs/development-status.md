@@ -34,6 +34,7 @@ P0 至 P5 已合入 `main`。P5 对应 [共享限流接口 #48](https://github.c
 
 A1 验收证据归档见 [PR #59](https://github.com/Yjjvae/pulsegate/pull/59)。
 A2 验收证据归档见 [PR #60](https://github.com/Yjjvae/pulsegate/pull/60)。
+T0–T2 实验证据归档见 [PR #61](https://github.com/Yjjvae/pulsegate/pull/61)。
 
 接手检查、构建、诊断和当前 CI 用法按[项目开发约定](../AGENTS.md)与[开发指南](development.md)，主线变更以[变更记录](../CHANGELOG.md)为准。避免在交接文档中复制命令和验收规则，现行计划更新后仍以相应唯一入口为准。
 
