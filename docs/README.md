@@ -25,6 +25,7 @@
 | v2.0 首轮候选、回退范围、Redmine 测试工单匿名回读 | [A0 验收基线](benchmarks/a0-acceptance-baseline.md) |
 | A1 候选正确性、本地拥挤环境参考、ECS 同机代理基线及默认镜像独立冒烟 | [WSL 本地记录](benchmarks/a1-wsl-local-baseline.md) · [ECS 验收与 CI 镜像证据](benchmarks/a1-ecs-baseline.md) |
 | A2 日志尾延迟、Redis 共享检查开销、默认挂起上限与受控故障 | [ECS 日志开销](benchmarks/a2-logging-cost.md) · [ECS Redis 开销](benchmarks/a2-redis-cost.md) |
+| A3.1 单实例双入口真实业务子集与恢复/新请求日志专项（整体未验完） | [Redmine V9/V10 证据](benchmarks/a3-1-business-recovery.md) |
 | T0/T1 小响应延迟方向、T2 正式候选正确性与大小响应取舍（候选未合入） | [T2 下游 TCP_NODELAY 证据及 T0/T1 追溯](benchmarks/t2-downstream-nodelay.md) |
 | 连接复用、排队和传输完整性 | [P0 故障基线](benchmarks/p0-proxy-baseline.md) · [P1 修复复测](benchmarks/p1-proxy-baseline.md) · [ECS 首轮回归](benchmarks/ecs-first-regression.md) |
 | 删除缓存后上游请求数与吞吐 | [P2 代理对照](benchmarks/p2-proxy-baseline.md) |
