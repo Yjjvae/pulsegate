@@ -1,0 +1,54 @@
+{
+  "actual_browser_and_api_pending": true,
+  "actual_runtime_gate_pending": true,
+  "images": {
+    "actual_target_image_ids_and_versions_required": true,
+    "platform": "linux/amd64",
+    "postgres": "postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328",
+    "postgres_version": "18.7",
+    "python_worker": "python@sha256:2986c55feb36e6cae00fa1fefb454283e4b33f35e75ff8bdd123b134130be301",
+    "redmine": "redmine@sha256:a5ba55df60dcc189e42bfc5ee47eaa03221c11d499cce4b8600c030dbb7cb8f1",
+    "redmine_version": "6.1.7.stable"
+  },
+  "pulsegate": {
+    "commit": "2c695443a9acc9a338aa02ebf42b1cd8b8c5b55c",
+    "git_archive_command": "git archive --format=tar 2c695443a9acc9a338aa02ebf42b1cd8b8c5b55c",
+    "git_archive_sha256": "f129de943e0d86314e248c77487ca17e2a80bf3ff1c825bde0a6f72b47fcaf13",
+    "locally_recomputed_exact": true,
+    "public_repository": "https://github.com/Yjjvae/pulsegate.git",
+    "transport_source_archive": false,
+    "tree": "be4a67804c30012baf2462c3efdeb7f232973cc1"
+  },
+  "purpose": "offline_contract_only_source_lock",
+  "redmine_reference": {
+    "actual_local_source_file_sha256": {
+      "app/controllers/account_controller.rb": "29180281bd1f431855e63e7b1bde719087f7f29f9c7f802d6b204bd203d9c2f9",
+      "app/controllers/application_controller.rb": "ecf6f0b5dfd2b9b8f1eb510da2b353aabb847d7e8132bf4bd0aeadea429557ad",
+      "app/controllers/attachments_controller.rb": "5858de0dbd3895c88e9e7a8c9e4102416535c2d1218fbb23c4f18e17af8dfd50",
+      "app/controllers/issues_controller.rb": "7fcc275ab7d5ddeff13996ce75f029301f3065412fc0e0f39b21e6d56ea6a31c",
+      "app/controllers/users_controller.rb": "94bf507ca2575a6eda0b3c795dd2f15d019737a803459d0541aaf6288211f5e2",
+      "app/helpers/attachments_helper.rb": "efe0195094bf223c05c8c50f4e8723b6f60d1dccf6944f253b93ec44b58ebdbb",
+      "app/models/attachment.rb": "96edb714a25fbdb3772c5d6d6292d05cb00ee0117749798263d4c5a46b750d2c",
+      "app/models/issue.rb": "37923b4ed375b510f75aa4f7b9e3565c96db6d5a0233c60664368b06fbf8b93a",
+      "app/models/issue_query.rb": "a14a6884e1eb224267e5344fedc0420e992dcf5130ba671852b09bd979c929c5",
+      "app/models/journal.rb": "f91e26c5fda2999e04cbde2658888a3b11279b1b6e5947a43c432be9b4ce68f1",
+      "app/models/query.rb": "b116c22e95727559894e55a2835fe156c5a77d269219339dd4e6b67b09c9a89f",
+      "app/models/role.rb": "f14bfa0b555968a94e1ed12cf0340b69464014c74f7227d697cbc90ba92a3bd1",
+      "app/views/attachments/upload.api.rsb": "2d7e25aac19f22e5564d911c2329d12a55d319672fd60c9426d30f75a31e6835",
+      "app/views/issues/index.api.rsb": "d41b890aacbf7cee50359c520004a267783048a96798a80e91f49981e3678718",
+      "config/locales/en.yml": "b41426d0d93846d473f3f47b231973913c806c32ef6cf40e2a6560aca8e47a17",
+      "config/routes.rb": "cb5f68afbdd93d822b6f6ed60a387441fc49c7368fc39007a6e5db16e0846afc",
+      "lib/plugins/acts_as_attachable/lib/acts_as_attachable.rb": "f6374b5add51975cd72f15c62397baad3264f797cd225c7ec96890923ea5654f",
+      "lib/redmine/preparation.rb": "0c011403c9cac751ce44f43fa06720a035445fe803884499a95c092a2fd70d21",
+      "lib/redmine/version.rb": "ad267a76bc65b8e5bc4420725f4cb5cd7131c67cfda7c8a43581c74b77235d1b",
+      "test/integration/api_test/issues_test.rb": "c4b1ae5d1402d3b20c3c191e810fa4cb91b81644fe75dcfec1d883b1f904c417",
+      "test/integration/api_test/users_test.rb": "70a2d3359514485abfc04ab7673c996a8a0cb91e55ca6960b97ea2348295216f"
+    },
+    "local_source_commit": "18245d202b419aadfa404496231c64f1b9957dd8",
+    "local_source_commit_subject": "Tag version 6.1.7",
+    "public_repository": "https://github.com/redmine/redmine",
+    "release_tar_sha256_prior_independent_evidence": "607d24bcbcb44665d3423ec214818150a61167c1d4e1a0d2b5ec020d766a85e3"
+  },
+  "schema": 1,
+  "v9_v10_frozen_originals_not_materialized": true
+}
