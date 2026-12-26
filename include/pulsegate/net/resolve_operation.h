@@ -1,6 +1,7 @@
 #pragma once
 
 #include <boost/asio/steady_timer.hpp>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -18,7 +19,7 @@ class ResolveOperation : public std::enable_shared_from_this<ResolveOperation> {
     void cancel();
 
    private:
-    tcp::resolver resolver_;
+    std::function<void()> cancel_lookup_;
     asio::steady_timer wake_;
     tcp::resolver::results_type results_;
     ErrorCode error_{asio::error::operation_aborted};
