@@ -4,7 +4,7 @@ PulseGate 是基于 C++20 和 Boost.Asio 的 HTTP/1.1 反向代理网关。它�
 
 默认可以单实例运行。多实例需要共享路由额度时，可选用 Redis + Lua。网关不缓存响应，暂不支持 TLS 终止、WebSocket Upgrade 和分块请求体。
 
-**版本说明**　本页对应 `main`。最近的发布标签是 [v1.0.0](https://github.com/Yjjvae/pulsegate/tree/v1.0.0)。主线已移除旧启动参数、静态文件路由和响应缓存，版本字符串仍为 `1.0.0`。升级前请查看[变更记录](CHANGELOG.md)和[迁移说明](docs/config-migration.md)。
+**版本说明**　本页对应 `main`，构建版本字符串为 `2.0.0`；正式版本以通过发布清单的[发布标签](https://github.com/Yjjvae/pulsegate/releases)为准。相较 v1.0.0，主线已移除旧启动参数、静态文件路由和响应缓存。升级前请查看[变更记录](CHANGELOG.md)和[迁移说明](docs/config-migration.md)。
 
 ## 用 Docker 跑通一次代理请求
 

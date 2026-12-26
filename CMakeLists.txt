@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 
 project(
   PulseGate
-  VERSION 1.0.0
+  VERSION 2.0.0
   DESCRIPTION "A Boost.Asio based HTTP gateway"
   LANGUAGES CXX
 )
