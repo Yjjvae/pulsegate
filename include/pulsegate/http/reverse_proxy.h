@@ -23,7 +23,7 @@ namespace pulsegate::http {
 
 struct ProxyLimits {
     HttpResponseParserLimits response_parser{};
-    std::size_t read_chunk_bytes{8192};
+    std::size_t read_chunk_bytes{16384};
     std::size_t max_buffer_bytes{1024 * 1024 + 32 * 1024};
     std::chrono::milliseconds dns_timeout{2000};
     std::chrono::milliseconds connect_timeout{2000};

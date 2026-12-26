@@ -17,6 +17,7 @@ target_sources(
   unit/upstream_pool_test.cpp
     unit/deadline_test.cpp
     unit/asio_runtime_test.cpp
+    unit/listener_test.cpp
     unit/smoke_test.cpp
 )
 target_link_libraries(
