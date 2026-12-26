@@ -34,6 +34,7 @@ class Listener : public std::enable_shared_from_this<Listener> {
     runtime::CoroutineErrorHandler on_error_;
     bool started_{false};
     bool stopping_{false};
+    bool reported_no_delay_failure_{false};
 };
 
 }  // namespace pulsegate::net

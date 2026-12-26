@@ -190,3 +190,20 @@ T1已经提供下游 NODELAY 单变量强应用层方向，P4双视图观测佐�
 | T2-PERFORMANCE / T2-performance-report.md | 60875cf30324cd967292c100698a7d9986610e66bf705fb31a85697a47180c88 | 本页的私有源报告 |
 
 正确性归档中 results/build-candidate-* 含真实测试及构建证据；性能归档中 results/phases/{group} 保存 locked-order、逐轮原始 stdout/stderr/配置/退出/valid.json、summary、首尾控制、独立 phase 证明；results/retest-decision.json 与监督器收据保留重复原因与预算。四套 correctness 和七组每轮真实证明已完成独立复核；无正式产品合入或发布结论。
+
+## 8. 后续 T2.2（B16）取舍：组合候选而非改写旧门槛
+
+后续原 ECS 同机 A/B/C 实验锁定相同历史 base `1f225729e2ca1216703b3a6f6684a76e34509a89`：A 为原版，B 为仅下游 TCP_NODELAY，C 为 B 加默认响应 read chunk 8→16 KiB（C tree `b306a6a5bf9f496cd31577a880b38c0cb0f7e846`）。水位、最大缓冲、parser、超时、池与背压策略不变。真实正确性四套共 671/671，性能 87/87 有效轮；这些证据属于历史 C，并非 v2.0.0 之后新组合源码的重新测量。
+
+| 100 客户端 reuse · 响应 | A RPS / P50 ms | B RPS / P50 ms | C RPS / P50 ms | C 相对 A 吞吐 |
+|---|---:|---:|---:|---:|
+| 4 KiB | 2206 / 44.082 | 14091 / 6.301 | 13217 / 6.791 | +499.2% |
+| 64 KiB | 4543 / 10.878 | 4744 / 20.569 | 6196 / 15.575 | +36.4% |
+| 256 KiB | 1581 / 63.503 | 1442 / 69.269 | 2295 / 42.836 | +45.1% |
+| 1 MiB | 445 / 223.890 | 367 / 270.498 | 620 / 161.146 | +39.1% |
+
+各项为历史初组的实际中位数，直连控制稳定。C 在 4 KiB 相对 B 约低 6.2% RPS，触发原复测/评审门且未取得新的整组复测结论；64 KiB P50 相对 A 高约 43.2%，虽较 B 改善，仍未通过旧恢复上限。256 KiB 与 1 MiB 原恢复门均通过（吞吐与 P99）；慢读吞吐接近，C 在四个 reuse 场景的峰 RSS 均高于 A，16 KiB 是额外读窗口成本而非新上限。原 `decision.json` 明确 `meets_B16_gates=false`、完整产品发布验收未完成，不改变该历史结论。
+
+v2.0.0 发布后，维护者接受上述综合收益和残余代价，选择将**组合 A→C**作为独立产品改动进入常规代码评审和 CI，不单独合入 B，也不声称原实验门已全通过。保留已测试的四个 listener socket/异常路径回归与两个默认读窗口正文、帧边界和取消回归。此变更不修改任何过去的发布范围，不新增吞吐/SLO 承诺，未重新运行性能矩阵。
+
+维护者保管的原证据 SHA-256（仅合成 fixture；不提交私有原始数据或机器信息）：T2.2 stage manifest `629e84246855fee62ab97228b613a6a600520e7440c8bbca97efc40194b59f21`；correctness archive `c55f2c59d7f19aa22485c960f262ddad854b8aac16b92e94c18bb95b23844ada`；performance archive `fb0e9e2f90ee24fec249041e18690429dfbacc52a84014542885982623f3d30d`；decision `4a9af0e9eebc3cc397e173fdf3926b08c9db885d85245150369246046557f0c5`。

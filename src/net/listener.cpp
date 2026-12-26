@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "pulsegate/net/detail/accepted_socket_options.h"
+
 namespace pulsegate::net {
 namespace {
 
@@ -15,6 +17,28 @@ namespace {
 }
 
 }  // namespace
+
+void detail::enableAcceptedSocketNoDelay(tcp::socket& socket, bool& reported_failure,
+                                         const runtime::CoroutineErrorHandler& on_error) {
+    ErrorCode error;
+    socket.set_option(tcp::no_delay(true), error);
+    if (!error || reported_failure) {
+        return;
+    }
+
+    reported_failure = true;
+    if (on_error) {
+        // TCP_NODELAY is an optimization, not a condition for serving a connection.
+        // A broken reporting callback must not stop the accept loop either.
+        try {
+            on_error("listener.set_tcp_nodelay",
+                     std::make_exception_ptr(boost::system::system_error(
+                         error, "enable TCP_NODELAY on accepted socket (continuing)")));
+        } catch (...) {
+            // Best-effort notification; keep the original socket/session path.
+        }
+    }
+}
 
 Listener::Listener(asio::io_context& context, tcp::endpoint endpoint, int backlog,
                    SessionFactory session_factory, runtime::CoroutineErrorHandler on_error)
@@ -95,6 +119,10 @@ Awaitable<void> Listener::acceptLoop() {
             }
             continue;
         }
+
+        // Apply only to the accepted downstream socket, before the session owns it.
+        // No readback or logging is needed on the successful per-connection path.
+        detail::enableAcceptedSocketNoDelay(socket, reported_no_delay_failure_, on_error_);
 
         try {
             session_factory_(std::move(socket));
