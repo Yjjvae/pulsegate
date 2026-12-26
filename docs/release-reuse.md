@@ -24,7 +24,7 @@
 
 ## 已有证据索引（2026-12-26 快照）
 
-主线已合入 [A0 #56](https://github.com/Yjjvae/pulsegate/pull/56)、[A1 #59](https://github.com/Yjjvae/pulsegate/pull/59)、[A2 #60](https://github.com/Yjjvae/pulsegate/pull/60)、[T 证据 #61](https://github.com/Yjjvae/pulsegate/pull/61)、[A3.0 #62](https://github.com/Yjjvae/pulsegate/pull/62) 和 [轻量开发流程 #65](https://github.com/Yjjvae/pulsegate/pull/65)（本快照最后确认 `9246b6f`）。[#63](https://github.com/Yjjvae/pulsegate/pull/63)/[#64](https://github.com/Yjjvae/pulsegate/pull/64) 是未合入的文档草稿，不计作主线验收。独立产品修复 [fix/trusted-public-authority](https://github.com/Yjjvae/pulsegate/tree/fix/trusted-public-authority) 实际候选为 [`314935a67fde828634f9fc56272704d99e71e4ca`](https://github.com/Yjjvae/pulsegate/commit/314935a67fde828634f9fc56272704d99e71e4ca)，尚未合入主线；以下实机片段不等于 main 或最终发布制品通过。
+主线已合入 [A0 #56](https://github.com/Yjjvae/pulsegate/pull/56)、[A1 #59](https://github.com/Yjjvae/pulsegate/pull/59)、[A2 #60](https://github.com/Yjjvae/pulsegate/pull/60)、[T 证据 #61](https://github.com/Yjjvae/pulsegate/pull/61)、[A3.0 #62](https://github.com/Yjjvae/pulsegate/pull/62) 和 [轻量开发流程 #65](https://github.com/Yjjvae/pulsegate/pull/65)，以及 [可信公开 authority 修复 #66](https://github.com/Yjjvae/pulsegate/pull/66)（本快照最后确认主线 `b2501f9`，六项适用 PR CI 通过；TSan 按现行流程定时或手动执行）。[#63](https://github.com/Yjjvae/pulsegate/pull/63)/[#64](https://github.com/Yjjvae/pulsegate/pull/64) 是未合入的文档草稿，不计作主线验收。实际候选制品仍以原产品分支 [fix/trusted-public-authority](https://github.com/Yjjvae/pulsegate/tree/fix/trusted-public-authority) 的 [`314935a67fde828634f9fc56272704d99e71e4ca`](https://github.com/Yjjvae/pulsegate/commit/314935a67fde828634f9fc56272704d99e71e4ca) 标识；#66 合入后的源码树与该候选完全相同，但主线提交身份不同，以下实机片段不等于主线新构建或最终发布制品通过。
 
 | 阶段 | 可复用的历史/最新证据 | 当前边界 |
 | --- | --- | --- |
@@ -32,16 +32,16 @@
 | A2 | [访问日志 26/26](benchmarks/a2-logging-cost.md)、[Redis 18/18（15 计量+3 故障）](benchmarks/a2-redis-cost.md)实际有效，已有成本和适用配置结论 | 不是无开销，也不是新版本运营容量、共享配额跨版本回退实证；相关机制改动才复测。 |
 | A3.0 | [部署 CI #62](https://github.com/Yjjvae/pulsegate/pull/62)已合入，[main CI 实际成功](https://github.com/Yjjvae/pulsegate/actions/runs/51731369597)，可复用原脚本/检查门禁 | CI 不等于真实业务、自动回退或者最终 SHA 全量验收。 |
 | A3.1 | `314935a` 真实双实例直连/代理各 6 请求跨实例登录/读/更新、实际 SQL/RID 日志；浏览器直/代理各 148 HTTP、登录/读取及日志、SQL 未变；均有真实独立证据 | 是双实例业务与浏览器读补证；不重复冒充历史 CRUD，未实证故障恢复、全部权限/附件和 A4。 |
-| A3.2 | 最新独立严格 API 实证 70/70（独立复审通过）：直连/代理各 35（21 业务成功、14 预期拒绝），28 拒绝 SQL/文件不变；4 个附件上传/绑定及对应日志明细，4 个文件各 32 KiB（共 128 KiB），6 次下载完整摘要相符；8 个工单无额外创建、删除、标题或状态改变，ACL、SQL/物理文件、70 个唯一应用 RID/35 个代理网关日志及清理通过 | 本轮 0 浏览器，未使用浏览器专用隔离配置，也未重放历史正向工单 CRUD；独立 API 证据不等于完整 A3.2。旧夹具曾 4/4 浏览器、部分 API 第 10 次为 422；新严格夹具直连两会话通过，代理静态资源终止事件仍待针对性定位，不盲跑无关角色。不能拼接不同夹具或不同窗口称原完整验收已通过。 |
+| A3.2 | 最新独立严格 API 实证 70/70（独立复审通过）：直连/代理各 35（21 业务成功、14 预期拒绝），28 拒绝 SQL/文件不变；4 个附件上传/绑定及对应日志明细，4 个文件各 32 KiB（共 128 KiB），6 次下载完整摘要相符；8 个工单无额外创建、删除、标题或状态改变，ACL、SQL/物理文件、70 个唯一应用 RID/35 个代理网关日志及清理通过 | 本轮 0 浏览器，未使用浏览器专用隔离配置，也未重放历史正向工单 CRUD；独立 API 证据不等于完整 A3.2。旧夹具曾 4/4 浏览器、部分 API 第 10 次为 422；新严格夹具直连两会话通过，后续仅复验代理 writer 也完成 213 个 HTTP 请求（独立复审通过、SQL/ACL 未变）；历史偶发静态资源终止事件（network_quiet）已归档，根因未定、未声明已修复，除复发或相关路径变更外不再重复该定位或复跑无关角色。不能拼接不同夹具或不同窗口称原完整验收已通过。 |
 | A3.3 | 固定槽采样器的真实 mock 资格（正常3、截断3、重叠6）及三个真实源/目标 OCI 导入：当前 Redis ON、b7c5102 Redis ON、P4 fb9486e 非 Redis；另有 A3.1 当前 OFF 已导入 | 资格与导入只证明工具/制品，不证明真实停止/恢复、未知写入一次效果、SIGTERM、D3、业务回退或 Redis 桶连续性。P4 不支持共享 Redis，不得当 Redis 回退目标；两类健康回退仍待实际业务证明。 |
 | A3.4 | 现行 [长稳与监控](acceptance-plan.md)合同及采样准备 | 尚无实际 110 分钟证据；在候选稳定后一次连续有效运行，持续固定读、低频写/SQL 与资源趋势；不要重复短跑拼接或压缩成虚假的 110 分钟。共享配额独立故障也未实证。 |
-| A3.5 | Nginx 1.30.9 官方签名源码及 Git 标签来源已核实；实验设计已有，只做同一应用/负载/资源的公平对照 | 工具链实机预检遇环境约束，下一步仅经授权的专用隔离预检；尚无真实构建/对照数值。仍明确需要运行以指导 T 线（缓冲、连接、资源成本等设计差异），不取消、不额外增加测试组，也不阻塞 v2.0 发布路径。 |
+| A3.5 | Nginx 1.30.9 官方签名源码及 Git 标签来源已核实；实验设计已有，只做同一应用/负载/资源的公平对照 | 经授权的专用隔离工具链实机预检已通过；尚无真实 Nginx 构建、配置运行检查或对照数值。仍明确需要运行以指导 T 线（缓冲、连接、资源成本等设计差异），不取消、不额外增加测试组，也不阻塞 v2.0 发布路径。 |
 | A4/T | [A4 发布条件与 T 线](acceptance-plan.md)、[T0–T2 原始候选取舍](benchmarks/t2-downstream-nodelay.md)已定义 | A4 未放行。小包收益与大包退化并存，T 候选未合入；不能为追性能忽略正确性或添加全量发布门槛。 |
 
 维护者归档可用下列**安全证据归档 SHA-256**精确查找（无需在仓库保存原始业务、主机或凭据数据）。这些是执行记录的指纹，不是新版本制品摘要或自动放行：
 
 - A3.1 当前双实例：`a39d9d09da682b65d533c2284158ef512e41daffca15843274ed22abc71957d0`；浏览器读：`11f7a4877f7231a955375d2de255a8628e5bf4cc11f2b98f2d5f0ee29fea3bcc`。
-- A3.2 最新独立 API 70/70 实际通过及独立复核：`15ba12064add878a9dd20e3f8a2359f7ff368cfd9182d264a1f5c0727cafea38`；旧完整浏览器/部分 API 的失败边界：`3cdca2a651dc260ac5af1586ccc2bfac0cf55480876512f0ee6441230ed64066`；最新严格夹具浏览器失败诊断：`161e2ee63698213e8d15187f60ccf680e2825a9baa447e02544dffe264667742`（两条静态 GET 已见响应并确认对端，终止事件未观察到；根因未定，不视为传输错误已经确证）。
+- A3.2 最新独立 API 70/70 实际通过及独立复核：`15ba12064add878a9dd20e3f8a2359f7ff368cfd9182d264a1f5c0727cafea38`；旧完整浏览器/部分 API 的失败边界：`3cdca2a651dc260ac5af1586ccc2bfac0cf55480876512f0ee6441230ed64066`；代理 writer 单场 213 HTTP 补证：`efddcbc8bf21b7519a7f9cc1d190eecfc1430a97ad2f129187407d00d0e2c2a3`；严格夹具历史偶发浏览器失败诊断（归档）：`161e2ee63698213e8d15187f60ccf680e2825a9baa447e02544dffe264667742`（两条静态 GET 已见响应并确认对端，终止事件未观察到；根因未定，不视为传输错误已经确证）。
 - A3.3 mock 采样资格：`11cbb61e9c3fcd5f62351592dafc68fae984183c0312dd71e2997cc0127e4d70`；三制品导入：`f3c651f30c2e5d874d6487982df7a7d5de25a57776b7784e61264ba7a185a95d`。
   - 已实证导入的 OCI 归档指纹（不是生产标签）：`314935a` Redis OFF `9632b9f05cfe78db903c7e49d7bb0f79dd702910d478d7e6b5929e55812fe5d1`，Redis ON `9d164a4caed7ad4f0cb0a4190ebb3e4fb3f25f8cdbe899636091c22e2d739dd4`；`b7c5102` Redis ON `1d57f0a76d7adfece0a9417f14b563e1684555d3ff9fda1b7ccc4039fe9f3d0b`；`fb9486e` 非 Redis `ef35c91e65e8b8e4428bb29939dfa38ca83a1096ab54a83b0508390decaf4bd6`。各自来源/配置/镜像/ELF 身份见实际制品证据。
 - A3.5 官方源码：[`21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25`](https://github.com/nginx/nginx/commit/21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25)，官方签名压缩包 SHA-256 `ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039`；这不是 Nginx 二进制或性能证据。
