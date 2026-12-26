@@ -1,29 +1,50 @@
 # A3.2 real permission, session and attachment candidate (offline preparation)
 
-**Status: source candidate only. No actual Redmine/Docker/HTTP/browser run.**
-This is separate from the prior V9/V10/A3.1 business and recovery evidence and
-does not repeat their positive create/edit/close or stop/restart. It implements
-the frozen A3.2 v2 contract's 70 exact API requests plus four real browser
-sessions (direct/proxy × writer/viewer), with the original 8 primary
-login/refresh/logout records per session and two visibility records per viewer.
-Actual browser and API gate flags remain false until a newly authorized fresh
-disposable execution, independent artifact review, and successful exact cleanup.
-This does not prove a host loopback/SSH tunnel, two-node availability, A3.3/4,
-A4, a production release, or all A3.2 scope if the positive CRUD same-window
-requirement remains open. Attachment linking is four positive business mutations,
-not a claim of no writes.
+**Status: reusable test-source update; not a new actual run or release pass.**
+The native timestamp, strict empty-query log normalization, strict disposable
+Viewer seed and bounded HTTP/log receipts in this directory are carried from
+the source used for the successful separate 70-API ECS acceptance of the
+PulseGate public-authority candidate (`314935a`, Redmine 6.1.7, PostgreSQL 18.7).
+That run completed 35 cases per direct/proxy arm (21 success + 14 expected
+denials per arm), four attachment bindings and independent SQL/file/RID/log
+and cleanup gates. It ran no Chromium sessions. A prior four-browser success
+used a different seed; later strict-fixture proxy browser runs had unresolved
+network quiet failures. **Do not combine them into a single full A3.2 pass.**
+This patch reuses only generic test code, not actual receipts or host admission.
 
-## Exact origins and isolation
+For the next authorized live run, freeze the selected candidate, generated
+backend and actual target image/binary/host proof afresh. For an explicitly
+approved API-only scope, use a fresh owned strict seed and the original
+`Business.api(seed[0])` exactly once; retain all 70 ordered case, response,
+SQL, file, ACL and independent log gates, original cleanup and nobody else's
+resources. The idle original browser service may be kept for the fixed
+topology, but do not launch a browser or apply a dedicated browser rule.
+Only claim an independent API-only pass after real 70/70 and cleanup;
+combined/browser/full/release flags remain false. The private reviewed
+API-only integration entry wraps this code and validates exact per-run proofs.
+It is intentionally **not** a generic executable here: the public
+`run_a32.py` still binds the historical exact V1 backend and its 4+70 scope;
+do not substitute arbitrary source/hash/identity values or weaken that gate.
+Use a separately reviewed candidate-bound launcher with fresh admission,
+not copied historical host paths/credentials/pins. The full A3.2 same-fixture
+browser + API goal and browser diagnosis remain separate pending work.
+
+The original order and all existing oracle/status/peer/RID/SQL/file gates
+remain intact. This is separate from historical V9/V10/A3.1 business/recovery
+evidence. It does not repeat positive CRUD or stop/restart; attachment linking
+is four positive mutations, not a claim of no writes.
+
+## Historical backend provenance and continuing isolation
 
 - PulseGate source commit `2c695443a9acc9a338aa02ebf42b1cd8b8c5b55c`,
   tree `be4a67804c30012baf2462c3efdeb7f232973cc1`. Reconstruct exact
   Git archive in the reviewed backend's **private** runtime, verify SHA
   `f129de943e0d86314e248c77487ca17e2a80bf3ff1c825bde0a6f72b47fcaf13`.
   Do not transport source archive in this source-only stage.
-- Original v2 contract under `contract/` untouched, manifest
-  `8001d744f329a6374a4277d7f47511f7ea1d9af159f8aab6306b5a779c3f0319`.
-  Source archive SHA `4bfabb8a3b2cb46ff2b7f02950e4a447c1cc765d6bf71491c9c4175b0eafdd53`
-  previously independently audited.
+- Original v2 fixture and API contract preserved, with native timestamp parsing
+  and the strict disposable role policy explained above. Current contract manifest
+  `5c6068844cc6d4ddfbdd31c541b5424da3cbc91f0addf67cd54ef53c6bcb4b10`. The historical `SOURCE-LOCK.json` remains provenance,
+  not ready/admission evidence for a new candidate.
 - Actual launcher requires EXACT A3.1 ECS offline OCI adapter **V1** manifest
   `096e4a2e63712bf544c8028d684012351fdaf22afe98cea47d639bcc832f160c`,
   including V3 original manifest `8d6f1855b482d8d8f6c056c42eaa33cbfcfe1aa4d8a5e27c2b97e2d6c96fc694`.
@@ -61,7 +82,12 @@ not a claim of no writes.
   SECRET_KEY_BASE four-way key contract, fresh project/issue/membership/
   attachment/journal tables, default loader, setting DB/getter readback, four
   private projects, writer Manager on all, viewer exact `view_issues` only
-  on two shared projects, active nonadmin users, 8 exact known issues with
+  on two shared projects, active nonadmin users. Inside this *fresh owned*
+  synthetic database only, prove official Non member 17 and Anonymous 12
+  defaults and actual global action mapping, remove exactly the three mapped
+  grants (`add_issues`, `add_issue_notes`, `add_messages`), then prove actual
+  global create/upload/add writer true and viewer false; independent SQL exact
+  built-in sets at seed and final. No production role changes. Seed 8 exact known issues with
   two open plus one closed per shared project and one hidden in each
   restricted project, missing issue independent absence. Actual seed
   phase receipts, Ruby syntax, global membership role, active project,
@@ -73,7 +99,7 @@ not a claim of no writes.
   phase class, real return code or unknown and explicit unknown partial
   state; malformed/missing diagnostics never become success.
 
-## Actual execution gates
+## Original combined execution gates (historical launcher)
 
 1. New browser actor sessions before attachment mutation. Four fresh browser
    contexts run in the same disposable project, actual CDP Fetch pre-send
@@ -106,7 +132,14 @@ not a claim of no writes.
    inferred solely from planning. Anonymous and wrong synthetic identity
    only intended denial, no credential reuse. No HTTP/writer replay
    after ambiguous request, response or timeout. All statuses/body
-   semantics checked by the unchanged Oracle. API responses kept
+   semantics checked by the same strict Oracle. Native PostgreSQL JSON timestamp
+   accepts only the full naive timestamp with zero to six fractional digits;
+   only the temporary parsed value is padded, while raw snapshot string and
+   exact before/after hashes stay unchanged. Log normalization treats zero query
+   fields as an empty tuple and keeps the original strict nonempty parser.
+   Safe shape diagnostics keep fixed categories/counts, never raw values.
+   HTTP receipts add observed version, body byte count/empty, media category
+   and header-presence booleans without relaxing any status/body gate. API responses kept
    transiently; no API key, Cookie, CSRF, upload token, raw payload,
    raw header, raw SQL, credential or uncontrolled exception persisted.
    Each API attempt has independent exact pre/post DB and physical
@@ -141,8 +174,8 @@ not a claim of no writes.
    300s each (inner 240s, independent 5s kill-after), API each wire operation
    at most15s plus actual SQL/volume/log work. The original 2700–3300s
    runner while keeping ≥300s outer reserve and 180s cleanup is a hard
-   cap, **not guarantee that worst-case sums fit**. Typical whole business
-   section may take 5–15min but has not been measured. If no remaining
+   cap, **not guarantee that worst-case sums fit**. Historical combined-run budget estimates are not a guarantee of future
+   runtime or successful completion. If no remaining
    budget, end as incomplete; do not extend/retry without separately
    approved fresh window.
 
@@ -158,8 +191,9 @@ The V10 transport source stays byte-exact. Original → normalized:
 
 ## Offline and integration review entry points
 
-`python3 -B -m unittest -q test_live.py` (9 new pure tests, 70 requests policy,
-seed/log/browser 4 session synthetic gate/tamper).
+`python3 -B -m unittest -q test_live.py` (pure 70-request policy, seed,
+strict timestamp/query, bounded HTTP/log shape, permission and browser
+contract/tamper regressions).
 `(cd contract && python3 -B -m unittest -q test_a32.py)` (unchanged 16).
 `python3 -B run_a32.py --check-offline-inputs --expected-a32-sha <approved SHA256SUMS>`.
 `python3 -B test_backend_seams.py --backend-dir <exact V1 original backend>`
@@ -169,8 +203,9 @@ authority/port/foreign target, and seven exact-path/shadow/link/tar failures.
 Never calls transport, SQL or Docker. The test removes only its own copy.
 All are offline, not browser, Redis, DB, ECS or user PC. Ruby syntax cannot
 be claimed from current cloud (no Ruby installed); mandatory actual
-service ruby -c before running the seed. Actual browser/Compose behavior,
-SQL schema and Ruby version remain untested. Exact backend install
+service ruby -c before running the seed. Pure checks on this public patch
+do not revalidate the real backend/browser/SQL/Compose of a future candidate.
+Exact backend install
 source/seams may be pure inspected separately, with actual original
 public archive on disk, no calls to Docker. Actual runner must be
 independently reviewed and expressly approved **after** real A3.1

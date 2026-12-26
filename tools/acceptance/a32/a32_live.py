@@ -11,7 +11,7 @@ from urllib.parse import urlsplit, parse_qsl
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE/'contract'))
 from a32_fixture import Bindings,fixture_spec,attachment_spec,attachment_bytes,snapshot_sql,MODES,ATTACHMENT_CASES,require,ContractError
-from a32_oracle import Oracle,Response,canonical,seed_state_oracle,normalize_snapshot,build_cases,RID_RE
+from a32_oracle import Oracle,Response,canonical,seed_state_oracle,normalize_snapshot,build_cases,RID_RE,issue_timestamp_shape_summary,timestamp_storage_projection
 from a32_browser_contract import verify_browser_session,verify_viewer_browser_visibility
 from a32_transport import generate
 
@@ -63,18 +63,143 @@ def parse_seed(stdout,rc,marker):
     m=meta[0];require(type(m) is dict and m.get('marker')==marker and m.get('redmine_version')=='6.1.7.stable','seed_identity')
     m={k:v for k,v in m.items() if k!='redmine_version'}
     b=Bindings(**m);b.validate();return b,phase
-def normalized_target(t):
-    u=urlsplit(t)
+
+# Exact 6.1.7 official loader roles; only synthetic global issue/create/upload
+# grants are removed, and the original actor, HTTP, SQL and file gates stay.
+_NONMEMBER_DEFAULT=tuple(sorted('view_issues add_issues add_issue_notes save_queries view_gantt view_calendar view_time_entries view_news comment_news view_documents view_wiki_pages view_wiki_edits view_messages add_messages view_files browse_repository view_changesets'.split()))
+_ANONYMOUS_DEFAULT=tuple(sorted('view_issues view_gantt view_calendar view_time_entries view_news view_documents view_wiki_pages view_wiki_edits view_messages view_files browse_repository view_changesets'.split()))
+_GLOBAL_REMOVE=tuple(sorted(('add_issues','add_issue_notes','add_messages')))
+_NONMEMBER_STRICT=tuple(x for x in _NONMEMBER_DEFAULT if x not in _GLOBAL_REMOVE)
+
+def global_acl_projection(stdout):
+    require(type(stdout) is str and len(stdout)<2*1024*1024,'global_acl_output_bound')
+    observed=[strict_json(line.removeprefix('A32_GLOBAL_ACL ')) for line in stdout.splitlines() if line.startswith('A32_GLOBAL_ACL ')]
+    require(len(observed)==1 and type(observed[0]) is dict,'global_acl_unique_receipt')
+    v=observed[0];keys={'nonmember_before','removed','mapped_intersection','nonmember_after','anonymous_before','anonymous_after','actor_global_permissions'}
+    require(set(v)==keys,'global_acl_schema')
+    expected={'nonmember_before':_NONMEMBER_DEFAULT,'removed':_GLOBAL_REMOVE,'mapped_intersection':_GLOBAL_REMOVE,'nonmember_after':_NONMEMBER_STRICT,'anonymous_before':_ANONYMOUS_DEFAULT,'anonymous_after':_ANONYMOUS_DEFAULT}
+    for k,names in expected.items():require(type(v[k]) is list and v[k]==list(names),'global_acl_exact_permission_set')
+    actors=v['actor_global_permissions'];require(type(actors) is dict and set(actors)=={'writer','viewer'},'global_acl_actor_schema')
+    for actor,checks in actors.items():
+        require(type(checks) is dict and set(checks)=={'issues_create','attachments_upload','add_issues'} and all(x is (actor=='writer') for x in checks.values()),'global_acl_actor_capabilities')
+    return {**v,'disposable_fixture_only':True,'raw_seed_stream_retained':False}
+
+_BUILTIN_SQL="SELECT COALESCE(json_agg(json_build_object('builtin',builtin,'permissions_yaml',permissions) ORDER BY builtin),'[]'::json) FROM roles WHERE builtin IN (1,2)"
+
+def builtin_acl_projection(rows):
+    require(type(rows) is list and len(rows)==2,'global_acl_sql_rows')
+    expected={1:_NONMEMBER_STRICT,2:_ANONYMOUS_DEFAULT};actual={}
+    for r in rows:
+        require(type(r) is dict and set(r)=={'builtin','permissions_yaml'} and type(r['builtin']) is int and r['builtin'] in expected and r['builtin'] not in actual,'global_acl_sql_identity')
+        yaml=r['permissions_yaml'];require(type(yaml) is str and len(yaml)<=1024,'global_acl_sql_yaml')
+        lines=yaml.splitlines();require(lines and lines[0]=='---' and all(re.fullmatch(r'- :[a-z0-9_]+',ln) is not None for ln in lines[1:]),'global_acl_sql_yaml')
+        perms=sorted(ln[3:] for ln in lines[1:]);require(perms==list(expected[r['builtin']]),'global_acl_sql_exact_permissions')
+        actual[r['builtin']]=perms
+    return {'nonmember':actual[1],'anonymous':actual[2],'raw_sql_rows_retained':False,'exact_builtin_permissions':True}
+
+def http_shape(response):
+    # The original response oracle still decides exact status/version/body.
+    # Do not retain MIME parameters, body bytes, header values or user data.
+    ct=[v for k,v in response.headers if k.lower()=='content-type']
+    allowed={'application/json','application/octet-stream','text/html','text/plain','application/xml','text/xml'}
+    media=ct[0].split(';',1)[0].strip().lower() if len(ct)==1 else None
+    category=('absent' if not ct else 'multiple' if len(ct)>1 else media if media in allowed else 'other')
+    return {'version':response.version if type(response.version) is int and 0<=response.version<=99 else None,'body_bytes':len(response.body),'body_empty':not response.body,'content_type_category':category,'location_present':any(k.lower()=='location' for k,_ in response.headers),'content_disposition_present':any(k.lower()=='content-disposition' for k,_ in response.headers)}
+
+# Fixed privacy-safe log parser diagnostics, not acceptance normalization.
+# Every original target still traverses the identical strict parser and RID
+# reconciliation (including prefix/unmatched rows). No raw target/log/RID/URL,
+# values, error message or traceback content is stored.
+_LOG_SOURCES={'app_delta','app_prefix','expected_target','gateway_delta','correlation','standalone'}
+_LOG_LOCATIONS={'normalized_target.urlsplit','normalized_target.parse_qsl','correlate_epoch.gateway_json','correlate_epoch.expected_path_urlsplit','correlate_epoch.unclassified'}
+_LOG_RID_RELATIONS={'planned_dynamic','planned_static','planned_static_without_rid','prefix_planned_dynamic','prefix_planned_static','prefix_unmatched','unmatched','unknown'}
+_LOG_PATH_CATEGORIES={'root','login','logout','my_account','my_page','healthz','up','static','issue','issue_list','attachment','upload','other_relative','unknown'}
+_LOG_METHODS={'GET','HEAD','POST','PUT','other','unknown'}
+_LOG_COUNT_BUCKETS={'zero','one','two_to_eight','over_eight','unknown'}
+_LOG_LENGTH_BUCKETS={'empty','up_to_128','up_to_8192','over_8192','unknown'}
+_LOG_FORMATS={'origin_form','other','unknown'}
+_LOG_EXCEPTION_CLASSES={'ValueError','UnicodeDecodeError','UnicodeEncodeError','UnicodeError','JSONDecodeError','ContractError','OtherValueError'}
+_LOG_GATES={'log_target_url_parse','log_target_query_parse','log_gateway_json_parse','log_expected_url_parse','log_correlation_value_error','log_target','static_query','ambiguous_log','log_rid','log_streams','log_rotation','log_partial','gateway_log','gateway_rid','duplicate_expected_rid','gateway_new_access_set','unexpected_app_new_request','health_boundary','app_log_mismatch','missing_app_log','static_partial','gateway_log_mismatch','duplicate_json','nonfinite_json'}
+_LOG_SHAPE_FLAGS=('query_present','bare_field_present','empty_field_present','empty_key_present','empty_value_present','percent_present','invalid_percent_escape_present','semicolon_present')
+
+def _log_path_category(path):
+    if type(path) is not str:return 'unknown'
+    fixed={'/':'root','/login':'login','/logout':'logout','/my/account':'my_account','/my/page':'my_page','/healthz':'healthz','/up':'up','/issues.json':'issue_list','/uploads.json':'upload'}
+    if path in fixed:return fixed[path]
+    if path=='/favicon.ico' or path.startswith(('/assets/','/themes/','/plugin_assets/','/images/','/javascripts/','/stylesheets/')):return 'static'
+    if path.startswith('/issues/'):return 'issue'
+    if path.startswith('/attachments/'):return 'attachment'
+    if path.startswith('/') and not path.startswith('//'):return 'other_relative'
+    return 'unknown'
+
+def _log_query_shape(t,u=None):
+    shape={'target_form':'unknown','path_category':'unknown','query_length_bucket':'unknown','field_count_bucket':'unknown',**{k:None for k in _LOG_SHAPE_FLAGS}}
+    if type(t) is not str:return shape
+    shape['target_form']='origin_form' if t.startswith('/') and not t.startswith('//') else 'other'
+    if u is not None:path,q=u.path,u.query
+    else:
+        path,sep,q=t.partition('?')
+        if not sep:q=''
+    shape['path_category']=_log_path_category(path)
+    shape['query_present']=bool(q) or '?' in t
+    shape['query_length_bucket']='empty' if not q else 'up_to_128' if len(q)<=128 else 'up_to_8192' if len(q)<=8192 else 'over_8192'
+    if len(q)>8192:return shape # Diagnostic budget only; original parser unchanged.
+    fields=q.split('&') if q else []
+    shape['field_count_bucket']='zero' if not fields else 'one' if len(fields)==1 else 'two_to_eight' if len(fields)<=8 else 'over_eight'
+    shape['bare_field_present']=any(f!='' and '=' not in f for f in fields)
+    shape['empty_field_present']=any(f=='' for f in fields)
+    shape['empty_key_present']=any(f.startswith('=') for f in fields)
+    shape['empty_value_present']=any('=' in f and f.split('=',1)[1]=='' for f in fields)
+    shape['percent_present']='%' in q;shape['invalid_percent_escape_present']=bool(re.search(r'%(?![0-9A-Fa-f]{2})',q));shape['semicolon_present']=';' in q
+    return shape
+
+def _log_rid_relation(source,rid_relation):
+    return rid_relation if type(rid_relation) is str and rid_relation in _LOG_RID_RELATIONS else 'unknown'
+
+def _log_exception_class(exc):
+    n=type(exc).__name__
+    return n if n in _LOG_EXCEPTION_CLASSES else 'OtherValueError'
+
+def _log_error(code,location,source,exc,t=None,u=None,method=None,rid_relation='unknown',line_index=None):
+    safe={'schema':'a32-log-correlation-diagnostic-v1','fixed_gate':code if code in _LOG_GATES else 'log_correlation_value_error','source_line_identifier':location if location in _LOG_LOCATIONS else 'correlate_epoch.unclassified','source':source if source in _LOG_SOURCES else 'correlation','exception_class':_log_exception_class(exc),'rid_relation':_log_rid_relation(source,rid_relation),'method_category':method if type(method) is str and method in _LOG_METHODS else 'unknown' if method is None else 'other','log_line_index':line_index if type(line_index) is int and 1<=line_index<=100000000 else None,'shape':_log_query_shape(t,u),'raw_values_retained':False,'raw_logs_retained':False,'raw_rid_retained':False,'exception_message_retained':False}
+    e=ContractError(safe['fixed_gate']);e._a32_safe_log_diagnostic=safe;return e
+
+def _safe_log_diagnostic(exc):
+    d=getattr(exc,'_a32_safe_log_diagnostic',None)
+    # Only the sealed factory's fixed schema/enums may survive. In particular
+    # an arbitrary attached key or value is never serialized.
+    def enum(x,allowed):return type(x) is str and x in allowed
+    if type(d) is dict:
+        keys={'schema','fixed_gate','source_line_identifier','source','exception_class','rid_relation','method_category','log_line_index','shape','raw_values_retained','raw_logs_retained','raw_rid_retained','exception_message_retained'}
+        if set(d)==keys and d['schema']=='a32-log-correlation-diagnostic-v1' and enum(d['fixed_gate'],_LOG_GATES) and enum(d['source_line_identifier'],_LOG_LOCATIONS) and enum(d['source'],_LOG_SOURCES) and enum(d['exception_class'],_LOG_EXCEPTION_CLASSES) and enum(d['rid_relation'],_LOG_RID_RELATIONS) and enum(d['method_category'],_LOG_METHODS) and (d['log_line_index'] is None or type(d['log_line_index']) is int and 1<=d['log_line_index']<=100000000) and all(d[k] is False for k in ('raw_values_retained','raw_logs_retained','raw_rid_retained','exception_message_retained')):
+            q=d['shape'];qkeys={'target_form','path_category','query_length_bucket','field_count_bucket',*_LOG_SHAPE_FLAGS}
+            if type(q) is dict and set(q)==qkeys and enum(q['target_form'],_LOG_FORMATS) and enum(q['path_category'],_LOG_PATH_CATEGORIES) and enum(q['query_length_bucket'],_LOG_LENGTH_BUCKETS) and enum(q['field_count_bucket'],_LOG_COUNT_BUCKETS) and all(q[k] is None or type(q[k]) is bool for k in _LOG_SHAPE_FLAGS):return d
+    code=exc.args[0] if type(exc) is ContractError and len(exc.args)==1 and type(exc.args[0]) is str and exc.args[0] in _LOG_GATES else 'log_correlation_value_error'
+    return _log_error(code,'correlate_epoch.unclassified','correlation',exc)._a32_safe_log_diagnostic
+
+def _planned_log_rid_relation(source,rid,planned):
+    # Classification ONLY for diagnostics. Never suppress or exempt any line.
+    if rid not in planned:return 'prefix_unmatched' if source=='app_prefix' else 'unmatched'
+    return ('prefix_planned_' if source=='app_prefix' else 'planned_')+('static' if planned[rid] else 'dynamic')
+
+def normalized_target(t,source='standalone',method=None,rid_relation='unknown',line_index=None):
+    try:u=urlsplit(t)
+    except ValueError as exc:raise _log_error('log_target_url_parse','normalized_target.urlsplit',source,exc,t,None,method,rid_relation,line_index) from None
     require(not u.scheme and not u.netloc and not u.fragment and u.path.startswith('/') and not u.path.startswith('//'),'log_target')
     # Rails may represent escaped query values with equivalent percent spelling.
     static=u.path=='/favicon.ico' or u.path.startswith(('/assets/','/themes/','/plugin_assets/','/images/','/javascripts/','/stylesheets/'))
     if static and u.query:
         require(re.fullmatch(r'(?:v=)?[A-Za-z0-9._-]{1,128}',u.query) is not None,'static_query')
         return u.path,('static_version',)
-    return u.path,tuple(parse_qsl(u.query,keep_blank_values=True,strict_parsing=True,encoding='utf-8',errors='strict',max_num_fields=8))
-def log_access(app):
+    # CPython 3.10.12 strict parse_qsl rejects the empty query; zero fields
+    # is the strict-equivalent projection after the original origin/path gate.
+    if u.query == '':return u.path,()
+    try:return u.path,tuple(parse_qsl(u.query,keep_blank_values=True,strict_parsing=True,encoding='utf-8',errors='strict',max_num_fields=8))
+    except ValueError as exc:raise _log_error('log_target_query_parse','normalized_target.parse_qsl',source,exc,t,u,method,rid_relation,line_index) from None
+def log_access(app,source='standalone',planned=None):
     starts={};ends={}
-    for line in app.splitlines():
+    relation=planned if planned is not None else {}
+    for line_index,line in enumerate(app.splitlines(),1):
         ms=re.search(r'\bStarted ([A-Z]+) "([^"\r\n]+)"',line)
         me=re.search(r'\bCompleted ([0-9]{3}) ',line)
         if not(ms or me):continue
@@ -82,7 +207,7 @@ def log_access(app):
         match=ms or me; tags=re.findall(r'\[([A-Za-z0-9._-]{1,128})\]',line[:match.start()])
         require(bool(tags),'log_rid')
         rid=tags[-1]
-        if ms:starts.setdefault(rid,[]).append((ms[1],normalized_target(ms[2])))
+        if ms:starts.setdefault(rid,[]).append((ms[1],normalized_target(ms[2],source,ms[1],_planned_log_rid_relation(source,rid,relation),line_index)))
         else:ends.setdefault(rid,[]).append(int(me[1]))
     return starts,ends
 def correlate_epoch(events,before,after,authority):
@@ -91,13 +216,18 @@ def correlate_epoch(events,before,after,authority):
     for k in before:
         a,b=before[k],after[k];require((not a or a.endswith('\n')) and b.startswith(a),'log_rotation')
         s=b[len(a):];require(not s or s.endswith('\n'),'log_partial');suffix[k]=s
-    starts,ends=log_access(suffix['app_stdout']+suffix['app_stderr'])
-    olds,olde=log_access(before['app_stdout']+before['app_stderr'])
+    # Same exact expected set still checked below; this map is diagnostic only.
+    planned={e['rid']:bool(e.get('static',False)) for e in events if e['rid'] is not None}
+    starts,ends=log_access(suffix['app_stdout']+suffix['app_stderr'],'app_delta',planned)
+    olds,olde=log_access(before['app_stdout']+before['app_stderr'],'app_prefix',planned)
     gateway={}
-    for line in (suffix['gateway_stdout']+suffix['gateway_stderr']).splitlines():
+    for line_index,line in enumerate((suffix['gateway_stdout']+suffix['gateway_stderr']).splitlines(),1):
         if '"request_id"' not in line:continue
         require('{' in line,'gateway_log')
-        row=strict_json(line[line.index('{'):]);rid=row.get('request_id')
+        try:row=strict_json(line[line.index('{'):])
+        except ContractError:raise
+        except ValueError as exc:raise _log_error('log_gateway_json_parse','correlate_epoch.gateway_json','gateway_delta',exc,line_index=line_index) from None
+        rid=row.get('request_id')
         require(isinstance(rid,str) and RID_RE.fullmatch(rid) and rid not in gateway,'gateway_rid')
         gateway[rid]=row
     expected={e['rid']:e for e in events if e['rid'] is not None}
@@ -112,14 +242,16 @@ def correlate_epoch(events,before,after,authority):
             require(len(en)<=1 and (not en or 200<=en[0]<300) and (st or en),'health_boundary')
             health['started']+=len(st);health['completed']+=len(en)
         else:
-            e=expected[rid];target=normalized_target(e['target'])
+            e=expected[rid];target=normalized_target(e['target'],'expected_target',e['method'],_planned_log_rid_relation('expected_target',rid,planned))
             if e.get('static_query_unarchived'):target=(target[0],('static_version',))
             require(not os_ and not oe and st==[(e['method'],target)] and en==[e['status']],'app_log_mismatch')
     for e in events:
         rid=e['rid'];static=e.get('static',False)
         if not static:require(rid in starts and rid in ends,'missing_app_log')
         else:require((rid not in starts and rid not in ends) or (rid in starts and rid in ends),'static_partial')
-        row={'rid':rid,'method':e['method'],'path':urlsplit(e['target']).path,'status':e['status'],'mode':e['mode'],'static':static,'app_correlated':rid in starts}
+        try:path=urlsplit(e['target']).path
+        except ValueError as exc:raise _log_error('log_expected_url_parse','correlate_epoch.expected_path_urlsplit','expected_target',exc,e['target'],None,e['method'],'planned_static_without_rid' if rid is None and static else _planned_log_rid_relation('expected_target',rid,planned)) from None
+        row={'rid':rid,'method':e['method'],'path':path,'status':e['status'],'mode':e['mode'],'static':static,'app_correlated':rid in starts}
         if e['mode']=='proxy':
             g=gateway[rid]
             require(g.get('method')==e['method'] and g.get('target')==row['path'] and type(g.get('status')) is int and g['status']==e['status'] and g.get('outcome')=='complete' and g.get('upstream')==authority and all(type(g.get(k)) is int and g[k]>=0 for k in ('bytes_in','bytes_out')),'gateway_log_mismatch')
@@ -166,12 +298,16 @@ class Business:
         except Exception:
             self.private_write(r.result,'seed-diagnostics.json',{'rc':None,'success':False,'raw_streams_retained':False,'partial_write_unknown':True,'classification':'seed_command_interrupted_or_unknown','completed_phases':[],'last_phase':None})
             raise
-        try:self.b,phases=parse_seed(seed.stdout,seed.returncode,r.marker)
+        try:
+            self.b,phases=parse_seed(seed.stdout,seed.returncode,r.marker)
+            global_acl=global_acl_projection(seed.stdout)
         except Exception:
             self.private_write(r.result,'seed-diagnostics.json',seed_failure_projection(seed.stdout,seed.returncode))
             raise
         self.private_write(r.result,'seed-diagnostics.json',{'rc':0,'success':True,'phases':phases,'raw_streams_retained':False})
         self.acl_seed()
+        global_acl['independent_sql']=builtin_acl_projection(self.sql(_BUILTIN_SQL,'a32-global-acl-seed'))
+        self.private_write(r.result,'seed-global-acl.json',global_acl)
         initial=self.snapshot('seed')
         norm=seed_state_oracle(self.b,initial[0]);self.base_files=initial[1]['files']
         require(not initial[1]['refs'],'seed_file_refs')
@@ -190,11 +326,28 @@ class Business:
         require({x['id']:x['visibility'] for x in v['role_visibility']}.get(b.viewer_role_id)=='all','seed_viewer_role_visibility')
         require(v['settings']=={'host_name':self.r.creds['authority'],'protocol':'http','login_required':'1','rest_api_enabled':'1'},'seed_settings_sql')
         self.private_write(self.r.result,'seed-acl.json',{'exact_projects':4,'exact_members':6,'exact_tracker_modules':True,'viewer_role_visibility_all':True,'private_visibility_seed_verified':True,'missing_issue_independent_absent':True,'snapshot_sha256':sha(canonical(v))})
+
+    def seed_timestamp_format(self,raw):
+        # One small independent read-only metadata query, in the same owned DB
+        # as the original seed snapshot. No timestamp values, raw SQL result,
+        # user data or exception strings enter the safe diagnostic.
+        q="""SELECT json_build_object('declared_type',(SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='issues' AND column_name='updated_on'),'runtime_type',(SELECT pg_typeof(updated_on)::text FROM issues ORDER BY id LIMIT 1),'datetime_precision',(SELECT datetime_precision FROM information_schema.columns WHERE table_schema='public' AND table_name='issues' AND column_name='updated_on'),'row_count',(SELECT count(*) FROM issues),'null_count',(SELECT count(*) FROM issues WHERE updated_on IS NULL),'session_timezone',current_setting('TimeZone'))"""
+        receipt={'schema':'a32-seed-timestamp-format-v1','controller_python':{'implementation':sys.implementation.name if sys.implementation.name in ('cpython','pypy') else 'other','version':list(sys.version_info[:3])},'raw_shape':issue_timestamp_shape_summary(raw),'storage_probe_state':'pending','storage':None,'raw_rows_retained':False}
+        try:meta=self.sql(q,'a32-seed-timestamp-storage-type')
+        except Exception as exc:
+            receipt['storage_probe_state']='failed';receipt['storage_probe_error_class']=type(exc).__name__ if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,80}',type(exc).__name__) else 'OtherError'
+            self.private_write(self.r.result,'seed-timestamp-format.json',receipt);raise
+        storage=timestamp_storage_projection(meta);receipt.update(storage_probe_state='complete',storage=storage)
+        self.private_write(self.r.result,'seed-timestamp-format.json',receipt)
+        require(storage['schema_native_without_timezone_verified'],'issue_timestamp_storage_type')
+        require(storage['seed_rows_nonnull_verified'],'issue_updated_on_format')
+
     def snapshot(self,label):
         b=self.b;require(b is not None,'no_bindings')
         q=snapshot_sql(b)
         require(q.startswith('BEGIN TRANSACTION READ ONLY;\n') and q.endswith(';\nCOMMIT;'),'snapshot_transaction')
         raw=self.sql(q.removeprefix('BEGIN TRANSACTION READ ONLY;\n').removesuffix(';\nCOMMIT;'),'a32-snapshot-'+label)
+        if label=='seed':self.seed_timestamp_format(raw)
         n=normalize_snapshot(raw)
         paths=self.sql("SELECT COALESCE(json_agg(json_build_object('id',id,'path',CASE WHEN coalesce(disk_directory,'')='' THEN disk_filename ELSE disk_directory||'/'||disk_filename END) ORDER BY id),'[]'::json) FROM attachments",'a32-files-sql-'+label)
         require(type(paths) is list and [x['id'] for x in paths]==[x['id'] for x in n['attachments']],'file_sql_ids')
@@ -252,12 +405,22 @@ class Business:
         self.ids.add(ids[0]);e={'rid':ids[0],'mode':mode,'method':method,'target':target,'status':r.status,'static':False}
         self.safe.append(e)
         # Preserve only safe actual status and correlation identifiers when oracle fails.
-        self.private_write(self.r.result,'http-'+label+'.json',{'rid':ids[0],'mode':mode,'method':method,'path':urlsplit(target).path,'status':r.status,'actual_peer':True,'actual_framing_complete':True,'raw_retained':False})
+        self.private_write(self.r.result,'http-'+label+'.json',{'rid':ids[0],'mode':mode,'method':method,'path':urlsplit(target).path,'status':r.status,'actual_peer':True,'actual_framing_complete':True,'raw_retained':False,**http_shape(r)})
         after=self.snapshot(label+'-after')[0]
         got=verify(r,before,after)
         receipt=got[1] if isinstance(got,tuple) else got
         self.private_write(self.r.result,'case-'+label+'.json',receipt)
         return got
+
+    def correlate_logs(self,label,events,before,after):
+        require(re.fullmatch(r'(?:browser-(?:direct|proxy)-(?:writer|viewer)|api-(?:direct|proxy)(?:-partial)?)',label) is not None,'log_diagnostic_scope')
+        try:return correlate_epoch(events,before,after,self.r.creds['authority'])
+        except ValueError as exc:
+            diagnostic=_safe_log_diagnostic(exc)
+            self.private_write(self.r.result,'log-correlation-failure-'+label+'.json',{'phase':label,**diagnostic})
+            if type(exc) is ContractError:raise
+            raise ContractError('log_correlation_value_error') from None
+
     def api(self,initial):
         b=self.b;oracle=Oracle(b,initial)
         for mode in MODES:
@@ -282,14 +445,15 @@ class Business:
                 if self.safe[start:] and self.r.deadline-time.monotonic()>8:
                     try:
                         log_end=self.r.phase_logs('a32-'+mode+'-api-failure-after')
-                        self.private_write(self.r.result,'logs-'+mode+'-api-partial.json',correlate_epoch(self.safe[start:],logs,log_end,self.r.creds['authority']))
+                        self.private_write(self.r.result,'logs-'+mode+'-api-partial.json',self.correlate_logs('api-'+mode+'-partial',self.safe[start:],logs,log_end))
                     except Exception:
                         self.private_write(self.r.result,'logs-'+mode+'-api-failed.json',{'complete':False,'raw_retained':False})
                 raise
             else:
                 log_end=self.r.phase_logs('a32-'+mode+'-api-after')
-                self.private_write(self.r.result,'logs-'+mode+'-api.json',correlate_epoch(self.safe[start:],logs,log_end,self.r.creds['authority']))
+                self.private_write(self.r.result,'logs-'+mode+'-api.json',self.correlate_logs('api-'+mode,self.safe[start:],logs,log_end))
         final=self.snapshot('final')[0]; summary=oracle.finalize(final)
+        self.private_write(self.r.result,'final-global-acl.json',builtin_acl_projection(self.sql(_BUILTIN_SQL,'a32-global-acl-final')))
         require(summary['api_case_counts']=={m:{'attempts':35,'success':21,'expected_denial':14} for m in MODES},'exact_case_totals')
         self.private_write(self.r.result,'api-gates.json',{'all_70_actual_transport_sql_file_gate_pass':True,'oracle_summary':summary,'full_a3_2_pending_external_launcher':True})
         return summary

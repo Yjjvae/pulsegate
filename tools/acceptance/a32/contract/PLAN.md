@@ -1,5 +1,14 @@
 # PulseGate A3.2 — 离线验收合同 v2（未执行真实业务）
 
+> 后续可复用修订（不改变下文 70 项请求、状态码或附件判定）：仅在本次隔离、空白、合成测试 DB 中，
+> 核对 Redmine 6.1.7 默认 Non member 的 17 项权限及真实 action 映射，再精确移除
+> add_issues、add_issue_notes、add_messages 三项，读回 14 项、Anonymous 12 项原样不变并核对
+> fresh writer/viewer 的 global create/upload/add 权限；之后独立只读 SQL 再核。不得在真实项目或已有 DB
+> 中使用该合成 seed。原同一 fresh seed 的 4 browser + 70 API 是完整流程目标；单独获批的 fresh fixture
+> API-only 证据只证明该 70 项，不得拼接不同 seed 的 browser 历史证据冒充完整 A3.2。
+> 下面的环境/历史计划是原始合同背景，不是下一次运行的已验身份或授权。
+
+
 ## 范围与已知状态
 
 这是独立的、可审计的 **纯数据/判读** 候选，不是产品补丁，不是已有 A3.1 V9/V10 的恢复件，不包含可执行 Docker/Rails seed、HTTP transport、浏览器控制或凭据。只能在 Python 标准库运行单测，不能据此宣称 Redmine 实际通过。独立云工作区仅有历史 V6 副本；V9/V10 源工具尚未从 WSL 同步，绝不把 V6 当后来实测版本使用。

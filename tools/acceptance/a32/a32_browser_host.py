@@ -100,7 +100,7 @@ def execute(business,seed):
             events,ids,safe=validate(b,mode,actor,strict_json(res),p,proof_sha,before[0],after[0],business.ids)
             business.private_write(r.result,'browser-session-'+label+'.json',safe)
             log_end=r.phase_logs('a32-browser-'+label+'-after')
-            business.private_write(r.result,'browser-logs-'+label+'.json',correlate_epoch(events,logs,log_end,r.creds['authority']))
+            business.private_write(r.result,'browser-logs-'+label+'.json',business.correlate_logs('browser-'+label,events,logs,log_end))
             business.ids.update(ids);business.browser_safe.append({'mode':mode,'actor':actor,'primary':8,'visibility':2 if actor=='viewer' else 0,'http_count':len(events),'log_and_sql_pass':True})
     require(len(business.browser_safe)==4,'browser_four_sessions')
     business.private_write(r.result,'browser-gates.json',{'all_four_actual_browser_session_permission_sql_log_pass':True,'sessions':business.browser_safe,'full_a3_2_pending_external_launcher':True})

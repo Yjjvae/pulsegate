@@ -44,7 +44,25 @@ A32.stage('settings') do
   A32.check(expected.all?{|k,v| Setting.find_by!(name:k).value.to_s==v && Setting.public_send(k).to_s==v},'SETTINGS')
   A32.check(Setting.attachment_max_size.to_i>=32,'ATTACHMENT_LIMIT')
 end
+fixture_global_acl=nil
 manager,viewer_role,tracker,open_status,closed_status=A32.stage('roles') do
+  # Test fixture only: Redmine's global authorization consults built-in Non
+  # member even when no public projects exist. Preserve every unrelated grant.
+  default_nonmember=%i[view_issues add_issues add_issue_notes save_queries view_gantt view_calendar view_time_entries view_news comment_news view_documents view_wiki_pages view_wiki_edits view_messages add_messages view_files browse_repository view_changesets].sort
+  default_anonymous=%i[view_issues view_gantt view_calendar view_time_entries view_news view_documents view_wiki_pages view_wiki_edits view_messages view_files browse_repository view_changesets].sort
+  approved_remove=%i[add_issues add_issue_notes add_messages].sort
+  global_actions=%w[issues/create attachments/upload]
+  non_rows=Role.where(builtin:Role::BUILTIN_NON_MEMBER).to_a; anon_rows=Role.where(builtin:Role::BUILTIN_ANONYMOUS).to_a
+  A32.check(non_rows.size==1 && anon_rows.size==1 && Role::BUILTIN_NON_MEMBER==1 && Role::BUILTIN_ANONYMOUS==2,'GLOBAL_BUILTIN_IDENTITY')
+  non=non_rows.first; anon=anon_rows.first
+  before=non.permissions.sort; anon_before=anon.permissions.sort
+  A32.check(before==default_nonmember && anon_before==default_anonymous,'GLOBAL_BUILTIN_DEFAULTS')
+  mapped=before.select{|permission| (Redmine::AccessControl.allowed_actions(permission) & global_actions).any?}.sort
+  A32.check(mapped==approved_remove,'GLOBAL_MAPPING_INTERSECTION')
+  non.remove_permission!(*approved_remove)
+  after=Role.find(non.id).permissions.sort; anon_after=Role.find(anon.id).permissions.sort
+  A32.check(after==(before-approved_remove) && after.size==14 && anon_after==anon_before,'GLOBAL_BUILTIN_READBACK')
+  fixture_global_acl={nonmember_before:before,removed:approved_remove,mapped_intersection:mapped,nonmember_after:after,anonymous_before:anon_before,anonymous_after:anon_after}
   manager=Role.find_by!(name:'Manager')
   A32.check([:view_issues,:add_issues,:edit_issues].all?{|p|manager.permissions.include?(p)},'MANAGER')
   viewer=Role.create!(name:"A32 viewer #{marker}",permissions:[:view_issues],issues_visibility:'all')
@@ -84,6 +102,16 @@ A32.stage('memberships') do
     A32.check(v.allowed_to?(:view_issues,p)==shared && !v.allowed_to?(:edit_issues,p)&&!v.allowed_to?(:add_issues,p),'VIEWER_ROLE')
     A32.check(v.roles_for_project(p)==[viewer_role],'VIEWER_MEMBERSHIP') if shared
   end
+  # New AR instances avoid memoized builtin-role / allowed-actions results.
+  # Both exact actual controller actions and permission symbol are checked.
+  actor_global=%w[writer viewer].to_h do |actor|
+    u=User.find(users.fetch(actor).id)
+    observed={issues_create:u.allowed_to?({controller:'issues',action:'create'},nil,global:true),attachments_upload:u.allowed_to?({controller:'attachments',action:'upload'},nil,global:true),add_issues:u.allowed_to?(:add_issues,nil,global:true)}
+    A32.check(observed.values.all?{|v| v==(actor=='writer')},'GLOBAL_ACTOR_ACL')
+    [actor,observed]
+  end
+  fixture_global_acl[:actor_global_permissions]=actor_global
+  puts "A32_GLOBAL_ACL #{JSON.generate(fixture_global_acl)}"
 end
 issues=A32.stage('issues') do
   User.current=users['writer']

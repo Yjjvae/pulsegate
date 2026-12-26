@@ -84,6 +84,67 @@ def _strict_row_list(rows, keys, order, id_fields=()):
     require(len({order(row) for row in ordered})==len(ordered),"snapshot_duplicate_row")
     return ordered
 
+
+# PostgreSQL JSON serializes the Redmine native timestamp-without-time-zone in
+# XSD date/time form; significant fractional digits are 1..6, or none. Python
+# 3.10 fromisoformat accepts only 3 or 6 fractional digits. Preserve source
+# text for exact SQL projection/hash; pad only the temporary parsed value.
+_NATIVE_TIMESTAMP=re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,6}))?\Z")
+_OBSERVED_TIMESTAMP=re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}([T ])[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]+))?([+-][0-9]{2}:[0-9]{2}|Z)?\Z")
+
+def parse_issue_updated_on(value):
+    require(type(value) is str and len(value)<=26,"issue_updated_on_format")
+    match=_NATIVE_TIMESTAMP.fullmatch(value)
+    require(match is not None,"issue_updated_on_format")
+    fraction=match.group(2)
+    canonical_for_parse=match.group(1)+(('.'+fraction.ljust(6,'0')) if fraction is not None else '')
+    try:out=datetime.fromisoformat(canonical_for_parse)
+    except (ValueError,TypeError,OverflowError):raise ContractError("issue_updated_on_format") from None
+    require(out.tzinfo is None,"issue_updated_on_format")
+    return out
+
+def issue_timestamp_shape_summary(raw):
+    # Only bounded shape/category counters, never timestamps, issue IDs,
+    # rendered content, raw rows or exceptions. Diagnostic does not validate
+    # or replace any of the original SQL/business comparison gates.
+    fields={"json_type_counts":{},"shape_counts":{},"fraction_width_counts":{},"suffix_counts":{},"controller_original_parser_counts":{},"compat_parser_counts":{}}
+    def bump(k,v):fields[k][v]=fields[k].get(v,0)+1
+    rows=raw.get('issues') if type(raw) is dict else None
+    if type(rows) is not list:return {**fields,"issue_rows":None,"rows_examined":0,"rows_truncated":False,"raw_values_retained":False}
+    for row in rows[:64]:
+        exists=type(row) is dict and 'updated_on' in row
+        value=row['updated_on'] if exists else None
+        kind={str:'string',type(None):'null',int:'int',float:'float',bool:'bool',list:'array',dict:'object'}.get(type(value),'other') if exists else 'missing'
+        bump('json_type_counts',kind)
+        observed=_OBSERVED_TIMESTAMP.fullmatch(value) if type(value) is str and len(value)<=64 else None
+        if observed is not None:
+            sep,frac,suffix=observed.groups();width=0 if frac is None else len(frac)
+            bump('shape_counts','T_full_seconds' if sep=='T' else 'space_full_seconds')
+            bump('fraction_width_counts',str(width) if width<=6 else 'over6')
+            bump('suffix_counts','none' if suffix is None else 'Z' if suffix=='Z' else 'numeric_offset')
+        else:
+            bump('shape_counts','unrecognized_string' if kind=='string' else 'not_string')
+            bump('fraction_width_counts','unclassified');bump('suffix_counts','unclassified')
+        if exists and (type(value) is not str or len(value)<=64):
+            try:datetime.fromisoformat(value);bump('controller_original_parser_counts','pass')
+            except (TypeError,ValueError,OverflowError):bump('controller_original_parser_counts','reject')
+        else:bump('controller_original_parser_counts','not_evaluated')
+        try:parse_issue_updated_on(value);bump('compat_parser_counts','pass')
+        except ContractError:bump('compat_parser_counts','reject')
+    return {**fields,"issue_rows":len(rows),"rows_examined":min(64,len(rows)),"rows_truncated":len(rows)>64,"raw_values_retained":False}
+
+def timestamp_storage_projection(meta):
+    # Confirm actual fresh owned DB native storage type independently of the
+    # JSON shape. The ordinary SQL parser continues to enforce all row fields.
+    keys={'declared_type','runtime_type','datetime_precision','row_count','null_count','session_timezone'}
+    d=meta if type(meta) is dict else {}
+    def typ(x):return 'timestamp_without_timezone' if x=='timestamp without time zone' else 'timestamp_with_timezone' if x=='timestamp with time zone' else 'other_or_missing'
+    def bounded(x,limit):return x if type(x) is int and 0<=x<=limit else None
+    declared=typ(d.get('declared_type'));runtime=typ(d.get('runtime_type'));precision=bounded(d.get('datetime_precision'),6)
+    rows=bounded(d.get('row_count'),2**31-1);nulls=bounded(d.get('null_count'),2**31-1);tz=d.get('session_timezone')
+    zone='utc' if type(tz) is str and tz in ('UTC','Etc/UTC','GMT','Etc/GMT') else 'other_named_or_offset' if type(tz) is str and re.fullmatch(r'[A-Za-z0-9_+:/\-]{1,64}',tz) else 'unknown'
+    return {'declared_type_category':declared,'runtime_type_category':runtime,'datetime_precision':precision,'row_count':rows,'null_count':nulls,'session_timezone_category':zone,'schema_native_without_timezone_verified':set(d)==keys and declared==runtime=='timestamp_without_timezone' and precision is not None,'seed_rows_nonnull_verified':rows==8 and nulls==0}
+
 def normalize_snapshot(raw):
     """Strict schema, lists sorted and roles YAML symbols decoded using exact 6.1.7 shape.
     No unsafe YAML loader, arbitrary columns, real data or secret fields.
@@ -114,8 +175,7 @@ def normalize_snapshot(raw):
     for r in rows["users"]:require(type(r["admin"]) is bool and type(r["status"]) is int and all(isinstance(r[k],str) for k in ("language","login")),"user_types")
     for r in rows["issues"]:
         require(type(r["is_closed"]) is bool and type(r["is_private"]) is bool and all(isinstance(r[k],str) for k in ("subject","description")) and type(r["lock_version"]) is int and r["lock_version"]>=0,"issue_types")
-        try:datetime.fromisoformat(r["updated_on"])
-        except (ValueError,TypeError):raise ContractError("issue_updated_on_format") from None
+        parse_issue_updated_on(r["updated_on"])
     for r in rows["attachments"]:
         require(type(r["filesize"]) is int and r["filesize"]>0 and re.fullmatch(r"[0-9a-f]{64}",r["digest"] or "") is not None,"attachment_sql_types")
         require((r["container_type"] is None and r["container_id"] is None) or (r["container_type"]=="Issue" and positive_id(r["container_id"])),"attachment_sql_owner_type")
@@ -366,7 +426,7 @@ class Oracle:
         target=next(x for x in expected["issues"] if x["id"]==spec["container_id"])
         observed=next((x for x in actual["issues"] if x["id"]==spec["container_id"]),None)
         require(observed is not None,"attach_target_missing")
-        require(observed["lock_version"]>=target["lock_version"] and datetime.fromisoformat(observed["updated_on"])>=datetime.fromisoformat(target["updated_on"]),"attach_target_clock_or_version_regressed")
+        require(observed["lock_version"]>=target["lock_version"] and parse_issue_updated_on(observed["updated_on"])>=parse_issue_updated_on(target["updated_on"]),"attach_target_clock_or_version_regressed")
         target.update({k:observed[k] for k in ("lock_version","updated_on")})
         receipt=self._after(key,response,rid,after,expected,"success")
         # Erase live handle from oracle; never emit token in any result.

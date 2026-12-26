@@ -8,7 +8,7 @@ from a32_live import Business,generate,require,sha,write_safe
 from a32_browser_host import execute as browser_execute
 HERE=Path(__file__).resolve().parent
 BACKEND_MANIFEST='096e4a2e63712bf544c8028d684012351fdaf22afe98cea47d639bcc832f160c'
-ORIGINAL_CONTRACT='8001d744f329a6374a4277d7f47511f7ea1d9af159f8aab6306b5a779c3f0319'
+CONTRACT_MANIFEST='5c6068844cc6d4ddfbdd31c541b5424da3cbc91f0addf67cd54ef53c6bcb4b10'
 def exact_manifest(root,name,want):
     mf=root/name
     require(mf.is_file() and not mf.is_symlink() and mf.resolve()==mf,'manifest_path')
@@ -25,7 +25,7 @@ def verify_self(expected):
     names=exact_manifest(HERE,'SHA256SUMS',expected)
     want={'README.md','a32-browser-entry.sh','a32_browser_host.py','a32_browser_probe.py','a32_live.py','a32_transport.py','contract/PLAN.md','contract/SHA256SUMS','contract/SOURCE-LOCK.json','contract/a32_browser_contract.py','contract/a32_fixture.py','contract/a32_oracle.py','contract/test_a32.py','file_proof.rb','reference/browser_contract.py','reference/network_guard.py','reference/transport_worker_v10.py','run_a32.py','seed_a32.rb','test_live.py','test_backend_seams.py'}
     require(names==want and {x.relative_to(HERE).as_posix() for x in HERE.rglob('*') if x.is_file()}==want|{'SHA256SUMS'} and all(not x.is_symlink() for x in HERE.rglob('*')),'source_exact_member_set')
-    exact_manifest(HERE/'contract','SHA256SUMS',ORIGINAL_CONTRACT)
+    exact_manifest(HERE/'contract','SHA256SUMS',CONTRACT_MANIFEST)
     return generate(HERE/'reference/transport_worker_v10.py')
 def verify_backend_tree(root,expected):
     require(root.is_absolute() and root.resolve(strict=True)==root and root.is_dir() and expected==BACKEND_MANIFEST,'backend_exact_scope')
@@ -103,7 +103,7 @@ def install_backend(root,expected):
                     dest=self.inputs/n
                     with dest.open('xb') as f:f.write(data)
                     dest.chmod(0o444)
-                write_safe(self.result,'a32-source-inputs.json',{'backend_manifest':expected,'constructor_original_sha256':sha(source.encode()),'constructor_generated_sha256':sha(derived.encode()),'client_constructor_original_sha256':sha(client_source.encode()),'client_constructor_generated_sha256':sha(client_derived.encode()),'seed_sha256':sha((self.runtime/'seed.rb').read_bytes()),'transport_sha256':sha(worker),'browser_files':{k:sha(v) for k,v in additions.items()},'fixture_contract_manifest':ORIGINAL_CONTRACT})
+                write_safe(self.result,'a32-source-inputs.json',{'backend_manifest':expected,'constructor_original_sha256':sha(source.encode()),'constructor_generated_sha256':sha(derived.encode()),'client_constructor_original_sha256':sha(client_source.encode()),'client_constructor_generated_sha256':sha(client_derived.encode()),'seed_sha256':sha((self.runtime/'seed.rb').read_bytes()),'transport_sha256':sha(worker),'browser_files':{k:sha(v) for k,v in additions.items()},'fixture_contract_manifest':CONTRACT_MANIFEST})
                 self.business=None
             except Exception:
                 # The inherited constructor has not contacted Docker. Reuse its
