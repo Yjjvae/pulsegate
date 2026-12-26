@@ -13,6 +13,7 @@
 | 定位 502、慢 DNS、正文截断、重复回调 | [故障复盘](incident-reviews.md) |
 | 提交修改、验证代码或解析器 | [贡献约定](../CONTRIBUTING.md) · [开发指南](development.md) · [解析器 Fuzz](../tests/fuzz/README.md) |
 | 当前进度（交接）与 A/T 执行、发布验收及延期方案 | [开发交接](development-status.md) · [唯一现行验收计划](acceptance-plan.md) |
+| 发布前复用已完成的验收、按变更选择复测 | [发布验收复用清单](release-reuse.md) |
 | 远端目录布局、独立检出和交接归档规范 | [远端布局](pulsegate-remote-plan.md#remote-layout) · [证据归档字段](pulsegate-remote-plan.md#remote-evidence) |
 | 实际远端单机发布、回退与监控操作 | [Compose 发布手册](../deploy/compose/README.md) · [监控指南](../deploy/monitoring/README.md) |
 
