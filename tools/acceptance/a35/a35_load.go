@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -161,6 +162,7 @@ type samples struct {
 	ttfbMissing   int
 	framing       map[string]int
 	downstreamNew int
+	failures      []failureDiagnostic
 }
 
 type sampleAudit struct {
@@ -183,7 +185,121 @@ func audit(s samples) sampleAudit {
 	return sampleAudit{Latency: len(s.latency), TTFB: len(s.ttfb), MissingTTFB: s.ttfbMissing}
 }
 
-func (s *samples) run(url string, body []byte, until time.Time) {
+// Only the first 16 recorded failure completions per phase retain a diagnostic.
+// This does not change request, read, timeout, retry, count or measurement rules.
+const diagnosticLimit = 16
+
+func reserveDiagnostic(budget *atomic.Uint64) bool {
+	return budget.Add(1) <= diagnosticLimit
+}
+
+type failureDiagnostic struct {
+	Phase           string `json:"phase"`
+	ClientOrdinal   int    `json:"client_ordinal"`
+	RequestOrdinal  uint64 `json:"request_ordinal"`
+	StartUS         int64  `json:"phase_relative_start_us"`
+	CompleteUS      int64  `json:"phase_relative_complete_us"`
+	TTFBUS          int64  `json:"ttfb_us"`
+	GotConnNew      uint32 `json:"got_conn_new"`
+	GotConnReused   uint32 `json:"got_conn_reused"`
+	Category        string `json:"category"`
+	TransportError  string `json:"transport_error"`
+	StatusCode      int    `json:"status_code"`
+	DeclaredLength  int64  `json:"declared_content_length"`
+	Framing         string `json:"framing"`
+	BodyBytes       int64  `json:"body_bytes_read"`
+	BodyEnd         string `json:"body_end"`
+	BodyReadError   string `json:"body_read_error"`
+	BodyCloseError  bool   `json:"body_close_error"`
+	ResponseClose   bool   `json:"response_close"`
+	ByteCheckFailed bool   `json:"body_byte_check_failed"`
+}
+
+// Fixed semantic categories only; never save an error string, URL, header or body.
+func diagnosticError(err error) string {
+	if err == nil {
+		return "none"
+	}
+	var ne net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "unexpected_eof"
+	case errors.Is(err, io.EOF):
+		return "eof"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection_reset"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection_refused"
+	case errors.Is(err, syscall.EPIPE):
+		return "broken_pipe"
+	default:
+		return "other"
+	}
+}
+
+func newFailure(phase string, ordinal int, sequence uint64, phaseStart, start time.Time, first int64, gotNew, gotReused uint32, category string, transportErr error, resp *http.Response, n int64, readErr error, closeError, byteCheckFailed bool) failureDiagnostic {
+	d := failureDiagnostic{
+		Phase: phase, ClientOrdinal: ordinal, RequestOrdinal: sequence,
+		StartUS: start.Sub(phaseStart).Microseconds(), CompleteUS: time.Since(phaseStart).Microseconds(), TTFBUS: first,
+		GotConnNew: gotNew, GotConnReused: gotReused, Category: category, TransportError: diagnosticError(transportErr),
+		DeclaredLength: -1, Framing: "not_open", BodyEnd: "not_open", BodyReadError: "none",
+		BodyBytes: n, BodyCloseError: closeError, ByteCheckFailed: byteCheckFailed,
+	}
+	if resp != nil {
+		d.StatusCode, d.DeclaredLength, d.ResponseClose = resp.StatusCode, resp.ContentLength, resp.Close
+		d.Framing = "other"
+		switch {
+		case len(resp.TransferEncoding) == 1 && resp.TransferEncoding[0] == "chunked" && resp.ContentLength < 0:
+			d.Framing = "chunked"
+		case len(resp.TransferEncoding) == 0 && resp.ContentLength >= 0:
+			d.Framing = "content-length"
+		case len(resp.TransferEncoding) == 0 && resp.ContentLength < 0 && resp.Close:
+			d.Framing = "close-delimited"
+		}
+		d.BodyEnd = "eof"
+		if readErr != nil {
+			d.BodyEnd = "read_error"
+			d.BodyReadError = diagnosticError(readErr)
+		}
+	}
+	return d
+}
+
+type failureSummary struct {
+	Total   int                 `json:"total"`
+	Omitted int                 `json:"omitted"`
+	Rows    []failureDiagnostic `json:"rows"`
+}
+
+func summarizeFailures(all []samples) failureSummary {
+	d := failureSummary{Rows: []failureDiagnostic{}}
+	for _, s := range all {
+		for code, count := range s.codes {
+			if code != "200" {
+				d.Total += count
+			}
+		}
+		d.Rows = append(d.Rows, s.failures...)
+	}
+	d.Omitted = d.Total - len(d.Rows)
+	sort.Slice(d.Rows, func(i, j int) bool {
+		a, b := d.Rows[i], d.Rows[j]
+		if a.CompleteUS != b.CompleteUS {
+			return a.CompleteUS < b.CompleteUS
+		}
+		if a.ClientOrdinal != b.ClientOrdinal {
+			return a.ClientOrdinal < b.ClientOrdinal
+		}
+		return a.RequestOrdinal < b.RequestOrdinal
+	})
+	return d
+}
+
+func (s *samples) run(url string, body []byte, phase string, ordinal int, phaseStart, until time.Time, budget *atomic.Uint64) {
 	tr := &http.Transport{MaxConnsPerHost: 1, MaxIdleConnsPerHost: 1, DisableCompression: true}
 	defer tr.CloseIdleConnections()
 	client := http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: rejectRedirect}
@@ -191,7 +307,10 @@ func (s *samples) run(url string, body []byte, until time.Time) {
 	if *mode == "slow-reader" {
 		buf = buf[:4096]
 	}
+	var sequence uint64
 	for time.Now().Before(until) {
+		sequence++
+		var gotNew, gotReused atomic.Uint32
 		var first atomic.Int64
 		first.Store(-1) // -1 is absent; 0us is a valid observed first-byte time.
 		req, err := http.NewRequest("GET", url, nil)
@@ -200,26 +319,38 @@ func (s *samples) run(url string, body []byte, until time.Time) {
 		trace := &httptrace.ClientTrace{GotFirstResponseByte: func() { first.CompareAndSwap(-1, time.Since(start).Microseconds()) }, GotConn: func(info httptrace.GotConnInfo) {
 			if !info.Reused {
 				s.downstreamNew++
+				gotNew.Add(1)
+			} else {
+				gotReused.Add(1)
 			}
 		}}
 		resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
 		if err != nil {
 			s.codes["transport"]++
+			if reserveDiagnostic(budget) {
+				s.failures = append(s.failures, newFailure(phase, ordinal, sequence, phaseStart, start, first.Load(), gotNew.Load(), gotReused.Load(), "transport", err, nil, 0, nil, false, false))
+			}
 			continue
 		}
 		if resp.StatusCode != 200 {
-			io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
+			n, readErr := io.Copy(io.Discard, resp.Body)
+			closeErr := resp.Body.Close()
 			s.codes[strconv.Itoa(resp.StatusCode)]++
+			if reserveDiagnostic(budget) {
+				s.failures = append(s.failures, newFailure(phase, ordinal, sequence, phaseStart, start, first.Load(), gotNew.Load(), gotReused.Load(), "non_200", nil, resp, n, readErr, closeErr != nil, false))
+			}
 			continue
 		}
 		pos := 0
 		valid := true
+		byteCheckFailed := false
+		var readErr error
 		bodyStart := time.Now()
 		for {
 			n, e := resp.Body.Read(buf)
 			if pos+n > len(body) || !bytes.Equal(buf[:n], body[pos:pos+n]) {
 				valid = false
+				byteCheckFailed = true
 			}
 			pos += n
 			// Limit each slow reader to 512 KiB/s regardless of HTTP segmentation.
@@ -229,13 +360,17 @@ func (s *samples) run(url string, body []byte, until time.Time) {
 			if e != nil {
 				if e != io.EOF {
 					valid = false
+					readErr = e
 				}
 				break
 			}
 		}
-		resp.Body.Close()
+		closeErr := resp.Body.Close()
 		if pos != len(body) || !valid {
 			s.codes["invalid_body"]++
+			if reserveDiagnostic(budget) {
+				s.failures = append(s.failures, newFailure(phase, ordinal, sequence, phaseStart, start, first.Load(), gotNew.Load(), gotReused.Load(), "invalid_body", nil, resp, int64(pos), readErr, closeErr != nil, byteCheckFailed))
+			}
 			continue
 		}
 		s.recordComplete(time.Since(start).Microseconds(), first.Load())
@@ -243,18 +378,20 @@ func (s *samples) run(url string, body []byte, until time.Time) {
 	}
 }
 
-func load(url string, body []byte, period time.Duration) []samples {
+func load(url string, body []byte, period time.Duration, phase string) []samples {
 	out := make([]samples, *clients)
-	until := time.Now().Add(period)
+	phaseStart := time.Now()
+	until := phaseStart.Add(period)
+	var budget atomic.Uint64
 	var wg sync.WaitGroup
 	for i := range out {
 		wg.Add(1)
-		go func(s *samples) {
+		go func(s *samples, ordinal int) {
 			defer wg.Done()
 			s.codes = map[string]int{}
 			s.framing = map[string]int{}
-			s.run(url, body, until)
-		}(&out[i])
+			s.run(url, body, phase, ordinal, phaseStart, until, &budget)
+		}(&out[i], i+1)
 	}
 	wg.Wait()
 	return out
@@ -472,14 +609,14 @@ func main() {
 		}
 	}()
 	url := "http://" + addr + "/proxy/bench"
-	warm := load(url, body, *warmup)
+	warm := load(url, body, *warmup, "warmup")
 	warmCounts, warmAudit := warmupCounts(warm)
 	warmFrame, warmDown := wireAudit(warm)
 	initial, base, initialTCP := opens.Load(), requests.Load(), acceptedConnections.Load()
 	backendBefore := snapshotBackend(pid, *server)
 	driverBefore := process(driverPID)
 	start := time.Now()
-	all := load(url, body, *duration)
+	all := load(url, body, *duration, "measurement")
 	finish := time.Now()
 	driverAfter := process(driverPID)
 	backendAfter := snapshotBackend(pid, *server)
@@ -517,7 +654,8 @@ func main() {
 		"warmup_upstream_requests": base, "warmup_new_connections": initial, "warmup_fixture_tcp_accepts": initialTCP, "warmup_downstream_new_connections": warmDown,
 		"all_upstream_requests": requests.Load(), "all_upstream_connections": opens.Load(), "all_fixture_tcp_accepts": acceptedConnections.Load(), "upstream_health_requests": healthRequests.Load(), "unexpected_fixture_requests": unexpectedRequests.Load(),
 		"warmup_wire_framing": warmFrame, "wire_framing": frame, "frame_metrics": gauges, "log_level": *logLevel,
-		"backend_processes": pairs, "backend_resources": resources, "driver_process": processPair{driverBefore, driverAfter}, "process_hz": *hz,
+		"failure_diagnostics": map[string]failureSummary{"warmup": summarizeFailures(warm), "measurement": summarizeFailures(all)},
+		"backend_processes":   pairs, "backend_resources": resources, "driver_process": processPair{driverBefore, driverAfter}, "process_hz": *hz,
 		"go_runtime":            map[string]any{"num_cpu": runtime.NumCPU(), "gomaxprocs": runtime.GOMAXPROCS(0), "explicit_gomaxprocs": explicitParallel},
 		"measure_start_unix_ns": start.UnixNano(), "measure_end_unix_ns": finish.UnixNano(), "owned_backend_exited": true,
 	}))

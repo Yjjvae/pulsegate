@@ -3,7 +3,7 @@ daemon off;
 master_process on;
 worker_processes 4;
 pid nginx.pid;
-error_log stderr crit;
+error_log stderr error;
 events { worker_connections 512; }
 http {
     access_log off;
