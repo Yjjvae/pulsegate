@@ -492,6 +492,135 @@ void updateMaximum(std::atomic_int& maximum, int value) {
     }
 }
 
+// Loopback-only application fixture: construct the redirect from the
+// authority/proto that actually arrived, as Rails URL generation does.
+// Two instances have independent listeners and request records.
+class RedirectingUpstream {
+   public:
+    RedirectingUpstream()
+        : server_(1, [this](const pulsegate::http::HttpRequest& request) {
+              const auto host = request.headers.get("x-forwarded-host")
+                                    .value_or(request.headers.get("host").value_or(""));
+              const auto scheme = request.headers.get("x-forwarded-proto").value_or("http");
+              pulsegate::http::HttpResponse response;
+              response.status_code = 302;
+              response.reason = "Found";
+              response.close_connection = true;
+              response.headers.add("Location",
+                                   std::string(scheme) + "://" + std::string(host) + "/my/page");
+              response.headers.add("X-Forwarded-Host", "fixture-response");
+              std::scoped_lock lock(mutex_);
+              requests_.push_back(request);
+              return response;
+          }) {}
+
+    [[nodiscard]] pulsegate::http::UpstreamEndpoint endpoint() const {
+        return {.host = "127.0.0.1", .service = std::to_string(server_.endpoint().port())};
+    }
+    [[nodiscard]] std::vector<pulsegate::http::HttpRequest> requests() const {
+        std::scoped_lock lock(mutex_);
+        return requests_;
+    }
+
+   private:
+    mutable std::mutex mutex_;
+    std::vector<pulsegate::http::HttpRequest> requests_;
+    MultiThreadedRunningServer server_;
+};
+
+TEST(AsyncHttpServerTest, ConfiguredPublicAuthorityPreservesRedirectAcrossTwoUpstreams) {
+    RedirectingUpstream a;
+    RedirectingUpstream b;
+    pulsegate::http::ProxyLimits limits;
+    limits.public_authority = "gateway.test:3000";
+    ProxyRunningServer gateway({a.endpoint(), b.endpoint()}, std::nullopt, limits);
+
+    // Rejection must occur before selecting a backend or opening a connection.
+    const auto rejected = exchange(gateway, {"POST /proxy/login HTTP/1.1\r\n"
+                                             "Host: evil.test:3000\r\n"
+                                             "X-Forwarded-Host: gateway.test:3000\r\n"
+                                             "Content-Length: 0\r\nConnection: close\r\n\r\n"});
+    EXPECT_TRUE(rejected.starts_with("HTTP/1.1 400 "));
+    EXPECT_NE(gateway.firstLog().find("invalid_authority"), std::string::npos);
+    EXPECT_TRUE(a.requests().empty());
+    EXPECT_TRUE(b.requests().empty());
+
+    constexpr std::string_view login =
+        "POST /proxy/login HTTP/1.1\r\nHost: Gateway.TEST:3000\r\n"
+        "Forwarded: host=evil.test;proto=https\r\n"
+        "X-Forwarded-Host: evil.test\r\nX-FORWARDED-HOST: second.test\r\n"
+        "X-Forwarded-Port: 443\r\nX-Forwarded-Proto: https\r\n"
+        "X-Forwarded-Ssl: on\r\nX-Forwarded-Scheme: https\r\n"
+        "X-Forwarded-Protocol: https\r\nX-Remove: no\r\n"
+        "X_Forwarded_Host: evil.test\r\nX-Forwarded_Host: other.test\r\n"
+        "X_Forwarded_Proto: https\r\nX_Forwarded_For: spoof\r\n"
+        "X_Request_Id: spoof\r\n"
+        "X-Application-Context: keep\r\nX_Private_Context: keep-underscore\r\n"
+        "Content-Length: 0\r\n"
+        "Connection: close, X-Forwarded-Host, X-Remove\r\n\r\n";
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto response = exchange(gateway, {login});
+        EXPECT_TRUE(response.starts_with("HTTP/1.1 302 "));
+        EXPECT_NE(response.find("location: http://gateway.test:3000/my/page\r\n"),
+                  std::string::npos);
+        EXPECT_NE(response.find("x-forwarded-host: fixture-response\r\n"), std::string::npos);
+        EXPECT_EQ(a.requests().size(), 1U);
+        EXPECT_EQ(b.requests().size(), i);
+    }
+    for (const auto* upstream : {&a, &b}) {
+        const auto requests = upstream->requests();
+        ASSERT_EQ(requests.size(), 1U);
+        const auto& request = requests.front();
+        EXPECT_EQ(request.method, pulsegate::http::HttpMethod::Post);
+        EXPECT_EQ(request.target, "/proxy/login");
+        ASSERT_EQ(request.headers.values("host").size(), 1U);
+        EXPECT_EQ(*request.headers.get("host"), "127.0.0.1:" + upstream->endpoint().service);
+        EXPECT_EQ(request.headers.values("x-forwarded-host"),
+                  std::vector<std::string_view>{"gateway.test:3000"});
+        ASSERT_TRUE(request.headers.get("x-forwarded-proto"));
+        EXPECT_EQ(*request.headers.get("x-forwarded-proto"), "http");
+        EXPECT_FALSE(request.headers.contains("forwarded"));
+        EXPECT_FALSE(request.headers.contains("x-forwarded-port"));
+        EXPECT_FALSE(request.headers.contains("x-forwarded-ssl"));
+        EXPECT_FALSE(request.headers.contains("x-forwarded-scheme"));
+        EXPECT_FALSE(request.headers.contains("x-forwarded-protocol"));
+        EXPECT_FALSE(request.headers.contains("x-remove"));
+        for (const auto name : {"x_forwarded_host", "x-forwarded_host", "x_forwarded_proto",
+                                "x_forwarded_for", "x_request_id"}) {
+            EXPECT_FALSE(request.headers.contains(name));
+        }
+        ASSERT_TRUE(request.headers.get("x_private_context"));
+        EXPECT_EQ(*request.headers.get("x_private_context"), "keep-underscore");
+        ASSERT_TRUE(request.headers.get("x-application-context"));
+        EXPECT_EQ(*request.headers.get("x-application-context"), "keep");
+    }
+}
+
+TEST(AsyncHttpServerTest, DefaultProxyStillUsesSelectedEndpointHost) {
+    RedirectingUpstream a;
+    RedirectingUpstream b;
+    ProxyRunningServer gateway({a.endpoint(), b.endpoint()});
+    constexpr std::string_view login =
+        "POST /proxy/login HTTP/1.1\r\nHost: unconfigured.test\r\n"
+        "X-Forwarded-Host: evil.test\r\nForwarded: host=evil.test\r\n"
+        "X_Forwarded_Host: evil.test\r\nX-Forwarded_Host: other.test\r\n"
+        "X_Forwarded_Proto: https\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    for (const auto* upstream : {&a, &b}) {
+        const auto response = exchange(gateway, {login});
+        EXPECT_TRUE(response.starts_with("HTTP/1.1 302 "));
+        EXPECT_NE(response.find("location: http://127.0.0.1:" + upstream->endpoint().service +
+                                "/my/page\r\n"),
+                  std::string::npos);
+        const auto requests = upstream->requests();
+        ASSERT_EQ(requests.size(), 1U);
+        EXPECT_EQ(requests.front().headers.values("x-forwarded-host").size(), 0U);
+        EXPECT_FALSE(requests.front().headers.contains("forwarded"));
+        EXPECT_FALSE(requests.front().headers.contains("x_forwarded_host"));
+        EXPECT_FALSE(requests.front().headers.contains("x-forwarded_host"));
+        EXPECT_FALSE(requests.front().headers.contains("x_forwarded_proto"));
+    }
+}
+
 TEST(AsyncHttpServerTest, ServesHealthEndpoint) {
     RunningServer server;
 

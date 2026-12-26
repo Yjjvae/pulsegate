@@ -18,6 +18,17 @@
 - 新增可选的 [Redis + Lua 共享路由配额](docs/gateway.md#共享路由限流)。默认构建无需 Redis。启用后可限制在途检查数、设置超时，并选择本地降级或返回 503。提供[双实例实验](docs/benchmarks/p5-redis-quota.md)。
 - 新增下游单次写入期限 `downstream_write_timeout_ms`，默认 5000 毫秒。新增代理在途正文帧字节数和峰值指标。
 
+- 新增可选的 `upstreams[].public_authority`，在核对请求 Host 后生成可信的对外
+  `X-Forwarded-Host`；上游 Host 仍保持所选端点。见[对外 HTTP authority](docs/gateway.md#public-authority)。
+
+### Security
+
+- 不再透传不可信的入站 `Forwarded`、`X-Forwarded-Host`、`X-Forwarded-Port`、
+  `X-Forwarded-Ssl`、`X-Forwarded-Scheme`、`X-Forwarded-Protocol`。未配置
+  `public_authority` 时也适用。对这组头及原有可信的 XFF、XFP、Request ID，也剥离客户端的
+  连字符/下划线混写，避免 CGI 风格服务端将它们解释为同一字段。其余应用私有头不受此变更影响。
+- HTTP/1.1 拒绝空白或重复 Host，重复 Host 在 HTTP/1.0 也拒绝。
+
 ### Changed
 
 - 上游响应按窗口增量解码，下游写完当前帧再读下一块，单个大 chunk 可以分多次消费。见[慢客户端实验](docs/benchmarks/p3-proxy-baseline.md)。

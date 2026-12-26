@@ -4,6 +4,7 @@
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/connect.hpp>
 #include <boost/asio/dispatch.hpp>
+#include <boost/asio/ip/address.hpp>
 #include <boost/asio/write.hpp>
 #include <charconv>
 #include <stdexcept>
@@ -48,6 +49,45 @@ bool hopByHop(const Header& header, const Headers& all) {
     return header.name == "host" || header.name == "content-length" ||
            header.name == "x-forwarded-for" || header.name == "x-forwarded-proto" ||
            header.name == "x-request-id";
+}
+
+// These are our trusted forwarding fields and the known aliases for origin
+// authority/scheme. CGI-style application servers can map '-' and '_' to
+// the same HTTP_* environment name, so strip mixed-separator spellings too.
+// Private application headers outside this fixed set keep their old behavior.
+bool untrustedForwardingHeader(std::string_view name) {
+    static constexpr std::string_view fields[] = {
+        "forwarded",         "x-forwarded-host",   "x-forwarded-port",
+        "x-forwarded-ssl",   "x-forwarded-scheme", "x-forwarded-protocol",
+        "x-forwarded-proto", "x-forwarded-for",    "x-request-id"};
+    return std::any_of(std::begin(fields), std::end(fields), [name](std::string_view field) {
+        return name.size() == field.size() &&
+               std::equal(name.begin(), name.end(), field.begin(), [](char actual, char expected) {
+                   return actual == expected || (actual == '_' && expected == '-');
+               });
+    });
+}
+
+bool matchesPublicAuthority(const HttpRequest& request,
+                            std::optional<std::string_view> configured) {
+    if (!configured) return true;
+    // A configured authority is an origin-form reverse proxy policy, not an
+    // absolute-form forward proxy. The original authority is never used to dial.
+    if (!request.target.starts_with('/') ||
+        request.target.find_first_of("#\\") != std::string::npos) {
+        return false;
+    }
+    const auto hosts = request.headers.values("host");
+    if (hosts.size() != 1) return false;
+    const auto actual = canonicalPublicAuthority(hosts.front());
+    return actual && *actual == *configured;
+}
+
+void normalizePublicAuthority(ProxyLimits& limits) {
+    if (!limits.public_authority) return;
+    auto canonical = canonicalPublicAuthority(*limits.public_authority);
+    if (!canonical) throw std::invalid_argument("invalid public authority");
+    limits.public_authority = std::move(canonical);
 }
 
 std::string authority(const UpstreamEndpoint& upstream) {
@@ -108,6 +148,8 @@ std::string_view outcomeName(ProxyError error) {
             return "downstream_cancelled";
         case ProxyError::UnsupportedRequest:
             return "unsupported_request";
+        case ProxyError::InvalidAuthority:
+            return "invalid_authority";
         case ProxyError::UpstreamTruncated:
             return "truncated";
         case ProxyError::ConnectTimeout:
@@ -147,8 +189,104 @@ HttpResponse rejection(RequestContext& context, ProxyError error) {
 
 }  // namespace
 
+std::optional<std::string> canonicalPublicAuthority(std::string_view value) {
+    // Deliberately support unambiguous ASCII DNS names (including single
+    // labels and IDNA A-labels), strict IPv4 and IPv6 literals. Do not accept
+    // credentials, scheme, URI suffix, ambiguous number syntax, zone IDs or
+    // percent/whitespace encoding. Bound work before any allocations.
+    if (value.empty() || value.size() > 260) return std::nullopt;
+    std::string_view host;
+    std::string_view port;
+    std::string result;
+    if (value.starts_with('[')) {
+        const auto close = value.find(']');
+        if (close == std::string_view::npos || close <= 1) return std::nullopt;
+        host = value.substr(1, close - 1);
+        if (!std::all_of(host.begin(), host.end(), [](char c) {
+                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') ||
+                       c == ':' || c == '.';
+            })) {
+            return std::nullopt;
+        }
+        if (close + 1 != value.size()) {
+            if (value[close + 1] != ':') return std::nullopt;
+            port = value.substr(close + 2);
+            if (port.empty()) return std::nullopt;
+        }
+        boost::system::error_code error;
+        const auto address = boost::asio::ip::make_address_v6(host, error);
+        if (error) return std::nullopt;
+        result = "[" + address.to_string() + "]";
+    } else {
+        const auto colon = value.find(':');
+        host = value.substr(0, colon);
+        if (colon != std::string_view::npos) {
+            port = value.substr(colon + 1);
+            if (port.empty()) return std::nullopt;
+        }
+        if (host.empty() || host.size() > 253) return std::nullopt;
+        const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+        const auto alpha = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+        if (std::all_of(host.begin(), host.end(), [&](char c) { return digit(c) || c == '.'; })) {
+            boost::system::error_code error;
+            const auto address = boost::asio::ip::make_address_v4(host, error);
+            if (error) return std::nullopt;
+            result = address.to_string();
+        } else {
+            // No trailing dot, empty label, or leading/trailing hyphen.
+            if (host.back() == '.') return std::nullopt;
+            // HTTP clients can interpret a name ending in a numeric label as
+            // an alternative IPv4 literal. Accept only the strict IPv4 arm above.
+            const auto last_label =
+                host.substr(host.rfind('.') == std::string_view::npos ? 0 : host.rfind('.') + 1);
+            const auto hex = [&](char c) {
+                return digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            };
+            if (std::all_of(last_label.begin(), last_label.end(), digit) ||
+                ((last_label.starts_with("0x") || last_label.starts_with("0X")) &&
+                 std::all_of(last_label.begin() + 2, last_label.end(), hex))) {
+                return std::nullopt;
+            }
+            while (!host.empty()) {
+                const auto dot = host.find('.');
+                const auto label = host.substr(0, dot);
+                if (label.empty() || label.size() > 63 || label.front() == '-' ||
+                    label.back() == '-')
+                    return std::nullopt;
+                if (!result.empty()) result.push_back('.');
+                for (const char c : label) {
+                    if (!alpha(c) && !digit(c) && c != '-') return std::nullopt;
+                    result.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c);
+                }
+                if (dot == std::string_view::npos) break;
+                host.remove_prefix(dot + 1);
+            }
+        }
+    }
+    if (!port.empty()) {
+        // Exclude noncanonical leading zeroes, signs, empty or out-of-range ports.
+        if (port.front() == '0') return std::nullopt;
+        unsigned number = 0;
+        const auto* end = port.data() + port.size();
+        const auto parsed = std::from_chars(port.data(), end, number);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || number == 0 || number > 65535)
+            return std::nullopt;
+        // The gateway's actual downstream protocol is HTTP. Its default port
+        // is semantically equivalent to an omitted port.
+        if (number != 80) result.append(":").append(port);
+    }
+    return result;
+}
+
 std::string serializeUpstreamRequest(const HttpRequest& request, const UpstreamEndpoint& upstream,
-                                     const RequestContext& context) {
+                                     const RequestContext& context,
+                                     std::optional<std::string_view> public_authority) {
+    std::optional<std::string> canonical;
+    if (public_authority) {
+        canonical = canonicalPublicAuthority(*public_authority);
+        if (!canonical || !matchesPublicAuthority(request, *canonical))
+            throw std::invalid_argument("request does not match configured public authority");
+    }
     std::string bytes;
     bytes.reserve(256 + request.body.size());
     bytes.append(methodName(request.method));
@@ -156,7 +294,7 @@ std::string serializeUpstreamRequest(const HttpRequest& request, const UpstreamE
     bytes.append(request.target.empty() ? "/" : request.target);
     bytes.append(" HTTP/1.1\r\n");
     for (const auto& header : request.headers.entries()) {
-        if (hopByHop(header, request.headers)) continue;
+        if (hopByHop(header, request.headers) || untrustedForwardingHeader(header.name)) continue;
         bytes.append(header.name);
         bytes.append(": ");
         bytes.append(header.value);
@@ -165,6 +303,7 @@ std::string serializeUpstreamRequest(const HttpRequest& request, const UpstreamE
     bytes.append("Host: ");
     bytes.append(authority(upstream));
     bytes.append("\r\n");
+    if (canonical) bytes.append("X-Forwarded-Host: ").append(*canonical).append("\r\n");
     bytes.append("X-Forwarded-For: ");
     bytes.append(context.peer.address().is_unspecified() ? "unknown"
                                                          : context.peer.address().to_string());
@@ -222,6 +361,11 @@ HttpResponse makeProxyErrorResponse(ProxyError error) {
             response.reason = "Service Unavailable";
             response.body = "gateway is overloaded\n";
             break;
+        case ProxyError::InvalidAuthority:
+            response.status_code = 400;
+            response.reason = "Bad Request";
+            response.body = "bad request\n";
+            break;
         case ProxyError::UnsupportedRequest:
             response.status_code = 501;
             response.reason = "Not Implemented";
@@ -249,6 +393,7 @@ ProxySession::ProxySession(net::asio::any_io_executor executor, UpstreamEndpoint
         !positive(limits_.connect_timeout) || !positive(limits_.response_timeout) ||
         !positive(limits_.downstream_write_timeout) || !positive(limits_.total_timeout))
         throw std::invalid_argument("proxy configuration is outside safe bounds");
+    normalizePublicAuthority(limits_);
     if (lease_ && lease_->connection_ && lease_->connection_->transport) {
         connection_ = lease_->connection_->transport;
     } else {
@@ -265,6 +410,10 @@ net::Awaitable<ProxyResult> ProxySession::forwardUntil(
     RequestContext& context, const HttpRequest& request,
     std::chrono::steady_clock::time_point deadline) {
     [[maybe_unused]] const auto self = shared_from_this();
+    if (!matchesPublicAuthority(request, limits_.public_authority)) {
+        co_return ProxyResult{
+            .error = ProxyError::InvalidAuthority, .response = {}, .upstream = upstream_};
+    }
     const auto connection = request.headers.get("connection");
     if (request.headers.contains("upgrade") ||
         (connection.has_value() && containsToken(*connection, "upgrade"))) {
@@ -289,7 +438,8 @@ net::Awaitable<ProxyResult> ProxySession::forwardUntil(
         co_return ProxyResult{.error = errorForStopReason(), .response = {}, .upstream = upstream_};
     }
     {
-        const auto bytes = serializeUpstreamRequest(request, upstream_, context);
+        const auto bytes =
+            serializeUpstreamRequest(request, upstream_, context, limits_.public_authority);
         if (!co_await sendRequest(bytes)) {
             co_return ProxyResult{
                 .error = errorForStopReason(), .response = {}, .upstream = upstream_};
@@ -518,6 +668,7 @@ ReverseProxy::ReverseProxy(std::vector<UpstreamEndpoint> upstreams, ProxyLimits 
     : state_(std::make_shared<State>(std::move(upstreams), std::move(limits))) {
     if (state_->upstreams.empty())
         throw std::invalid_argument("reverse proxy requires an upstream");
+    normalizePublicAuthority(state_->limits);
     for (const auto& upstream : state_->upstreams)
         if (upstream.host.empty() || upstream.service.empty())
             throw std::invalid_argument("upstream endpoint requires host and service");
@@ -569,6 +720,10 @@ net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
                                                          started);
         }
     });
+    // Validate before allocating an in-flight slot, selecting an endpoint,
+    // touching health/circuit state or acquiring a pool/DNS/connect operation.
+    if (!matchesPublicAuthority(request, state_->limits.public_authority))
+        co_return rejection(context, ProxyError::InvalidAuthority);
     std::size_t observed = state_->in_flight.load(std::memory_order_relaxed);
     while (observed < state_->limits.max_in_flight_requests &&
            !state_->in_flight.compare_exchange_weak(
@@ -690,7 +845,7 @@ net::Awaitable<ProxyResult> ReverseProxy::tryEndpoint(
     context.proxy_outcome = outcomeName(result.error);
     if (result.error != ProxyError::DownstreamTimeout && result.error != ProxyError::Cancelled &&
         result.error != ProxyError::UnsupportedRequest &&
-        result.error != ProxyError::LocalFailure) {
+        result.error != ProxyError::InvalidAuthority && result.error != ProxyError::LocalFailure) {
         const bool failed =
             result.error != ProxyError::None ||
             (state_->limits.count_5xx_as_health_failure && result.upstream_status / 100 == 5);
