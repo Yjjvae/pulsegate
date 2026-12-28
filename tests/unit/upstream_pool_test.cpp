@@ -251,8 +251,9 @@ TEST(UpstreamConnectionTest, SocketOperationsReturnToCallerStrandAndCancelCannot
             EXPECT_TRUE(connection->isOpen());
             const auto sent = co_await connection->write(asio::buffer("PING", 4));
             EXPECT_TRUE(caller.running_in_this_thread());
-            EXPECT_FALSE(sent);
-            if (sent) co_return;
+            EXPECT_FALSE(sent.error);
+            EXPECT_FALSE(sent.stale_before_send);
+            if (sent.error || sent.stale_before_send) co_return;
             std::array<char, 4> response{};
             std::size_t size = 0;
             while (size < response.size()) {
@@ -277,6 +278,9 @@ TEST(UpstreamConnectionTest, SocketOperationsReturnToCallerStrandAndCancelCannot
             EXPECT_TRUE(caller.running_in_this_thread());
             EXPECT_EQ(cancelled, asio::error::operation_aborted);
             EXPECT_FALSE(connection->isOpen());
+            const auto cancelled_write = co_await connection->write(asio::buffer("PING", 4), true);
+            EXPECT_EQ(cancelled_write.error, asio::error::operation_aborted);
+            EXPECT_FALSE(cancelled_write.stale_before_send);
         },
         asio::use_future);
     std::jthread worker([&] { context.run_for(std::chrono::seconds(3)); });

@@ -1,9 +1,12 @@
 #include "pulsegate/http/upstream_connection.h"
 
+#include <sys/socket.h>
+
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/connect.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/write.hpp>
+#include <cerrno>
 #include <utility>
 
 namespace pulsegate::http {
@@ -32,8 +35,9 @@ net::Awaitable<net::ErrorCode> UpstreamConnection::connect(
                                net::use_awaitable);
 }
 
-net::Awaitable<net::ErrorCode> UpstreamConnection::write(net::asio::const_buffer bytes) {
-    return net::asio::co_spawn(strand_, writeOnOwner(shared_from_this(), bytes),
+net::Awaitable<UpstreamConnection::WriteResult> UpstreamConnection::write(
+    net::asio::const_buffer bytes, bool validate_idle) {
+    return net::asio::co_spawn(strand_, writeOnOwner(shared_from_this(), bytes, validate_idle),
                                net::use_awaitable);
 }
 
@@ -55,14 +59,42 @@ net::Awaitable<net::ErrorCode> UpstreamConnection::connectOnOwner(
     co_return error;
 }
 
-net::Awaitable<net::ErrorCode> UpstreamConnection::writeOnOwner(
-    std::shared_ptr<UpstreamConnection> self, net::asio::const_buffer bytes) {
-    if (self->cancelled_) co_return net::asio::error::operation_aborted;
+net::Awaitable<UpstreamConnection::WriteResult> UpstreamConnection::writeOnOwner(
+    std::shared_ptr<UpstreamConnection> self, net::asio::const_buffer bytes, bool validate_idle) {
+    if (self->cancelled_) co_return WriteResult{net::asio::error::operation_aborted};
+    if (validate_idle) {
+        // On Linux a cached connected flag cannot reveal a peer FIN/RST.
+        // A fully framed idle HTTP connection must have no readable data.
+        // Peek without consuming bytes or changing the socket's blocking mode.
+        // Both the probe and first write execute on the transport owner.
+        if (!self->socket_.is_open()) {
+            self->open_.store(false, std::memory_order_release);
+            net::ErrorCode ignored;
+            self->socket_.close(ignored);
+            co_return WriteResult{.error = {}, .stale_before_send = true};
+        }
+        char peek;
+        const auto count = ::recv(self->socket_.native_handle(), &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+        const auto code = count < 0 ? errno : 0;
+        if (count >= 0 || code == ECONNRESET || code == ENOTCONN || code == ECONNABORTED ||
+            code == EPIPE || code == EINTR) {
+            // EOF, unexpected readable bytes, or a failed/interrupted
+            // validation: retire conservatively before submitting a request.
+            // Unlike cancellation, this permits one fresh TCP connect within
+            // the same still-exclusive lease.
+            self->open_.store(false, std::memory_order_release);
+            net::ErrorCode ignored;
+            self->socket_.close(ignored);
+            co_return WriteResult{.error = {}, .stale_before_send = true};
+        }
+        if (code != EAGAIN && code != EWOULDBLOCK)
+            co_return WriteResult{net::ErrorCode(code, boost::system::system_category())};
+    }
     net::ErrorCode error;
     co_await net::asio::async_write(self->socket_, bytes,
                                     net::asio::redirect_error(net::use_awaitable, error));
-    if (self->cancelled_) co_return net::asio::error::operation_aborted;
-    co_return error;
+    if (self->cancelled_) co_return WriteResult{net::asio::error::operation_aborted};
+    co_return WriteResult{error};
 }
 
 net::Awaitable<std::pair<net::ErrorCode, std::size_t>> UpstreamConnection::readOnOwner(
