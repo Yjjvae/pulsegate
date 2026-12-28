@@ -19,6 +19,7 @@
 #include "pulsegate/http/reverse_proxy.h"
 #include "pulsegate/http/upstream_endpoint.h"
 #include "pulsegate/net/asio_types.h"
+#include "pulsegate/net/downstream_transport.h"
 
 namespace pulsegate::http {
 
@@ -37,6 +38,7 @@ struct ServerConfig {
     std::chrono::milliseconds body_timeout{std::chrono::seconds(30)};
     std::chrono::milliseconds graceful_shutdown{std::chrono::seconds(15)};
     std::size_t max_connections{1024};
+    std::optional<net::DownstreamTlsConfig> tls{};
     std::size_t max_header_bytes{16 * 1024};
     std::size_t max_body_bytes{1024 * 1024};
 };

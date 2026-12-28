@@ -65,8 +65,8 @@ bool untrustedForwardingHeader(std::string_view name) {
     });
 }
 
-bool matchesPublicAuthority(const HttpRequest& request,
-                            std::optional<std::string_view> configured) {
+bool matchesPublicAuthority(const HttpRequest& request, std::optional<std::string_view> configured,
+                            bool downstream_tls) {
     if (!configured) return true;
     // A configured authority is an origin-form reverse proxy policy, not an
     // absolute-form forward proxy. The original authority is never used to dial.
@@ -76,13 +76,20 @@ bool matchesPublicAuthority(const HttpRequest& request,
     }
     const auto hosts = request.headers.values("host");
     if (hosts.size() != 1) return false;
-    const auto actual = canonicalPublicAuthority(hosts.front());
-    return actual && *actual == *configured;
+    const auto port = downstream_tls ? 443U : 80U;
+    const auto actual = canonicalPublicAuthority(hosts.front(), port);
+    // The configured value is already canonical (except an explicitly kept
+    // default port). Avoid parsing/allocating a policy string for every request.
+    auto expected = *configured;
+    const std::string_view suffix = downstream_tls ? ":443" : ":80";
+    if (expected.ends_with(suffix)) expected.remove_suffix(suffix.size());
+    return actual && *actual == expected;
 }
 
 void normalizePublicAuthority(ProxyLimits& limits) {
     if (!limits.public_authority) return;
-    auto canonical = canonicalPublicAuthority(*limits.public_authority);
+    // Keep explicit ports until a request supplies its actual downstream scheme.
+    auto canonical = canonicalPublicAuthority(*limits.public_authority, 0);
     if (!canonical) throw std::invalid_argument("invalid public authority");
     limits.public_authority = std::move(canonical);
 }
@@ -189,7 +196,7 @@ HttpResponse rejection(RequestContext& context, ProxyError error) {
 
 }  // namespace
 
-std::optional<std::string> canonicalPublicAuthority(std::string_view value) {
+std::optional<std::string> canonicalPublicAuthority(std::string_view value, unsigned default_port) {
     // Deliberately support unambiguous ASCII DNS names (including single
     // labels and IDNA A-labels), strict IPv4 and IPv6 literals. Do not accept
     // credentials, scheme, URI suffix, ambiguous number syntax, zone IDs or
@@ -271,9 +278,8 @@ std::optional<std::string> canonicalPublicAuthority(std::string_view value) {
         const auto parsed = std::from_chars(port.data(), end, number);
         if (parsed.ec != std::errc{} || parsed.ptr != end || number == 0 || number > 65535)
             return std::nullopt;
-        // The gateway's actual downstream protocol is HTTP. Its default port
-        // is semantically equivalent to an omitted port.
-        if (number != 80) result.append(":").append(port);
+        // Only the actual downstream scheme's default port is equivalent to no port.
+        if (number != default_port) result.append(":").append(port);
     }
     return result;
 }
@@ -283,8 +289,9 @@ std::string serializeUpstreamRequest(const HttpRequest& request, const UpstreamE
                                      std::optional<std::string_view> public_authority) {
     std::optional<std::string> canonical;
     if (public_authority) {
-        canonical = canonicalPublicAuthority(*public_authority);
-        if (!canonical || !matchesPublicAuthority(request, *canonical))
+        canonical =
+            canonicalPublicAuthority(*public_authority, context.downstream_tls ? 443U : 80U);
+        if (!canonical || !matchesPublicAuthority(request, *canonical, context.downstream_tls))
             throw std::invalid_argument("request does not match configured public authority");
     }
     std::string bytes;
@@ -307,7 +314,9 @@ std::string serializeUpstreamRequest(const HttpRequest& request, const UpstreamE
     bytes.append("X-Forwarded-For: ");
     bytes.append(context.peer.address().is_unspecified() ? "unknown"
                                                          : context.peer.address().to_string());
-    bytes.append("\r\nX-Forwarded-Proto: http\r\nX-Request-Id: ");
+    bytes.append(context.downstream_tls ? "\r\nX-Forwarded-Proto: https"
+                                        : "\r\nX-Forwarded-Proto: http");
+    bytes.append("\r\nX-Request-Id: ");
     bytes.append(context.request_id);
     bytes.append("\r\nContent-Length: ");
     bytes.append(std::to_string(request.body.size()));
@@ -411,7 +420,7 @@ net::Awaitable<ProxyResult> ProxySession::forwardUntil(
     RequestContext& context, const HttpRequest& request,
     std::chrono::steady_clock::time_point deadline) {
     [[maybe_unused]] const auto self = shared_from_this();
-    if (!matchesPublicAuthority(request, limits_.public_authority)) {
+    if (!matchesPublicAuthority(request, limits_.public_authority, context.downstream_tls)) {
         co_return ProxyResult{
             .error = ProxyError::InvalidAuthority, .response = {}, .upstream = upstream_};
     }
@@ -550,6 +559,7 @@ net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& contex
             state_ = ProxyState::Failed;
         HttpResponse response;
         response.already_written = write_started;
+        response.abort_stream = write_started && error != ProxyError::None;
         response.close_connection = error != ProxyError::None;
         return ProxyResult{.error = error,
                            .response = std::move(response),
@@ -783,7 +793,7 @@ net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
     });
     // Validate before allocating an in-flight slot, selecting an endpoint,
     // touching health/circuit state or acquiring a pool/DNS/connect operation.
-    if (!matchesPublicAuthority(request, state_->limits.public_authority))
+    if (!matchesPublicAuthority(request, state_->limits.public_authority, context.downstream_tls))
         co_return rejection(context, ProxyError::InvalidAuthority);
     std::size_t observed = state_->in_flight.load(std::memory_order_relaxed);
     while (observed < state_->limits.max_in_flight_requests &&

@@ -38,6 +38,8 @@ struct RequestContext {
     std::string upstream{};
     std::string proxy_outcome{};
     net::asio::cancellation_slot quota_cancel{};
+    // Set by the listener only after a successful downstream TLS handshake.
+    bool downstream_tls{false};
 };
 
 using HttpHandler = std::function<net::Awaitable<HttpResponse>(RequestContext&, HttpRequest)>;

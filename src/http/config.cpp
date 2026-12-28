@@ -190,6 +190,26 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
                        config.server.max_header_bytes, errors);
             readScalar(server, "max_body_bytes", "server.max_body_bytes",
                        config.server.max_body_bytes, errors);
+            if (const auto node = server["tls"]; node.IsDefined()) {
+                if (!node.IsMap()) {
+                    errors.push_back({"server.tls", "must be a mapping; omit for plain HTTP"});
+                } else {
+                    auto& tls = config.server.tls.emplace();
+                    for (const auto& item : node) {
+                        const auto key = item.first.Scalar();
+                        if (key != "certificate_chain_file" && key != "private_key_file" &&
+                            key != "handshake_timeout_ms")
+                            errors.push_back({"server.tls", "unknown TLS field"});
+                    }
+                    readScalar(node, "certificate_chain_file", "server.tls.certificate_chain_file",
+                               tls.certificate_chain_file, errors);
+                    readScalar(node, "private_key_file", "server.tls.private_key_file",
+                               tls.private_key_file, errors);
+                    readMilliseconds(node, "handshake_timeout_ms",
+                                     "server.tls.handshake_timeout_ms", tls.handshake_timeout,
+                                     errors);
+                }
+            }
             for (const auto key : {"output_high_water_bytes", "output_low_water_bytes"}) {
                 if (server[key])
                     errors.push_back({std::string("server.") + key,
@@ -219,7 +239,8 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
                         errors.push_back(
                             {prefix + ".public_authority", "must be an HTTP authority"});
                     } else {
-                        auto canonical = canonicalPublicAuthority(node.Scalar());
+                        auto canonical =
+                            canonicalPublicAuthority(node.Scalar(), config.server.tls ? 443U : 80U);
                         if (!canonical)
                             errors.push_back(
                                 {prefix + ".public_authority", "invalid HTTP authority"});
@@ -339,6 +360,21 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
     }
     positive("server.io_threads", config.server.io_threads);
     positive("server.max_connections", config.server.max_connections);
+    if (const auto& tls = config.server.tls) {
+        const auto validFile = [](const std::string& value) {
+            return !value.empty() && value.find('\0') == std::string::npos &&
+                   std::filesystem::path(value).is_absolute();
+        };
+        if (!validFile(tls->certificate_chain_file))
+            errors.push_back(
+                {"server.tls.certificate_chain_file", "expected an absolute PEM file path"});
+        if (!validFile(tls->private_key_file))
+            errors.push_back({"server.tls.private_key_file", "expected an absolute PEM file path"});
+        if (tls->handshake_timeout <= std::chrono::milliseconds::zero() ||
+            tls->handshake_timeout > std::chrono::minutes(1)) {
+            errors.push_back({"server.tls.handshake_timeout_ms", "must be in [1,60000]"});
+        }
+    }
     positive("server.max_header_bytes", config.server.max_header_bytes);
     positive("server.max_body_bytes", config.server.max_body_bytes);
     if (config.server.max_header_bytes > HttpParserLimits::kAbsoluteHeaderLimit)
@@ -548,6 +584,7 @@ std::shared_ptr<const ConfigSnapshot> ConfigManager::snapshot() const noexcept {
 std::vector<std::string> ConfigManager::staticChanges(const Config& before, const Config& after) {
     std::vector<std::string> changes;
     if (before.redis != after.redis) changes.push_back("redis");
+    if (before.server.tls != after.server.tls) changes.push_back("server.tls");
     if (before.server.listen_host != after.server.listen_host)
         changes.push_back("server.listen_host");
     if (before.server.listen_port != after.server.listen_port)

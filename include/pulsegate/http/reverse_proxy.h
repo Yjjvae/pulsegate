@@ -96,7 +96,8 @@ struct ProxyResult {
 
 // Canonical HTTP authority: DNS name, IPv4 or bracketed IPv6, optional port.
 // A default HTTP port is omitted. Invalid/ambiguous names return nullopt.
-[[nodiscard]] std::optional<std::string> canonicalPublicAuthority(std::string_view authority);
+[[nodiscard]] std::optional<std::string> canonicalPublicAuthority(std::string_view authority,
+                                                                  unsigned default_port = 80);
 [[nodiscard]] std::string serializeUpstreamRequest(
     const HttpRequest& request, const UpstreamEndpoint& upstream, const RequestContext& context,
     std::optional<std::string_view> public_authority = std::nullopt);

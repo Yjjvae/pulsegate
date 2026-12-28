@@ -8,6 +8,7 @@
 | 组件 | 用途 | 版本/固定值 | 来源 | 许可证 |
 | --- | --- | --- | --- | --- |
 | Boost.Asio / Boost.System | 异步 I/O、Timer、错误码 | 系统包，最低 1.83 | `libboost-dev` | BSL-1.0 |
+| OpenSSL | 下游 TLS 终止、证书与私钥校验 | 系统包，最低 3.0 | 构建 `libssl-dev`、Ubuntu 24.04 运行时 `libssl3t64` | Apache-2.0 |
 | Threads | 线程支持 | 操作系统提供 | CMake `Threads::Threads` | 平台组件，不随项目分发 |
 | yaml-cpp | YAML 配置解析 | 0.8.0，`f7320141120f720aecc4c32be25586e7da9eb978` | FetchContent Git revision | MIT |
 | spdlog（含内置 fmt） | 有界异步访问日志 | 1.16.0，`486b55554f11c9cccc913e11a87085b2a91f706f` | FetchContent archive，SHA-256 校验 | MIT，fmt 含例外条款 |
@@ -19,13 +20,13 @@ spdlog 以静态库私有链接到 HTTP 模块。运行镜像在 `/usr/share/doc
 
 prometheus-cpp 仅私有静态链接 core，关闭 pull、push、压缩与自带测试。无需 civetweb、curl 或独立监听端口。运行镜像保留 `/usr/share/doc/pulsegate/prometheus-cpp.LICENSE`。升级时复测[指标口径](metrics.md)、桶边界、标签转义及并发抓取。
 
-当前没有使用 OpenSSL、Boost.Beast、Conan 或 vcpkg。引入任何一个前，先说明它解决的实际需求，
+[HTTPS 入口](https.md)使用 Boost.Asio SSL 和系统 OpenSSL，不自建 TLS 协议栈。回环集成测试用 `openssl` 命令生成临时证书，不保存测试私钥。当前没有使用 Boost.Beast、Conan 或 vcpkg。引入任何一个前，先说明它解决的实际需求，
 再通过独立 Pull Request 更新本清单。
 
 ## 可复现边界
 
 - Docker runtime/build 使用 `ubuntu:24.04`；GitHub Actions 固定为 `ubuntu-24.04`，两者安装同一发行版的
-  `libboost-dev`；
+  `libboost-dev`、`libssl-dev`；
 - 本地开发机可使用其他 Linux 发行版，但必须满足 Boost 1.83+；CMake 配置日志会打印实际探测到的版本；
 - yaml-cpp 固定 Git commit；spdlog、prometheus-cpp 和 GoogleTest 固定 archive commit 并校验 SHA-256；
 - `build/`、FetchContent 生成目录和下载缓存均不会提交；第一次配置需要访问 Ubuntu 软件源和 GitHub，之后可复用
