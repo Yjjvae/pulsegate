@@ -51,14 +51,14 @@ ResponseParseResult HttpResponseParser::next(net::Buffer& input, std::string& bo
             auto count = input.readableBytes();
             if (count == 0) return ResponseParseResult::NeedMore;
             if (state_ == ResponseParseState::FixedBody)
-                count = std::min(count, expected_body_bytes_ - decoded_bytes_);
+                count = std::min(count, *fixed_body_length_ - decoded_bytes_);
             if (state_ == ResponseParseState::ChunkBody) count = std::min(count, chunk_bytes_);
             if (count > limits_.max_body_bytes - decoded_bytes_)
                 return fail(ResponseParseResult::BodyTooLarge);
             body.append(input.data(), count);
             input.consume(count);
             decoded_bytes_ += count;
-            if (state_ == ResponseParseState::FixedBody && decoded_bytes_ == expected_body_bytes_)
+            if (state_ == ResponseParseState::FixedBody && decoded_bytes_ == *fixed_body_length_)
                 state_ = ResponseParseState::Complete;
             if (state_ == ResponseParseState::ChunkBody) {
                 chunk_bytes_ -= count;
@@ -158,6 +158,9 @@ bool HttpResponseParser::messageComplete() const noexcept {
 bool HttpResponseParser::reusable() const noexcept {
     return messageComplete() && persistent_ && !eof_delimited_ && !response_.close_connection;
 }
+std::optional<std::size_t> HttpResponseParser::fixedBodyLength() const noexcept {
+    return fixed_body_length_;
+}
 bool HttpResponseParser::chunked() const noexcept {
     return chunked_;
 }
@@ -177,7 +180,7 @@ void HttpResponseParser::reset(bool head_request) {
     state_ = ResponseParseState::StatusLine;
     response_ = {};
     decoded_bytes_ = 0;
-    expected_body_bytes_ = 0;
+    fixed_body_length_.reset();
     chunk_bytes_ = 0;
     header_bytes_ = 0;
     header_count_ = 0;
@@ -231,7 +234,7 @@ ResponseParseResult HttpResponseParser::finishHeaders() {
     // response. 101 would switch protocols, which this HTTP proxy rejects.
     if (response_.status_code / 100 == 1 && response_.status_code != 101) {
         response_ = {};
-        expected_body_bytes_ = 0;
+        fixed_body_length_.reset();
         header_count_ = 0;
         header_bytes_ = 0;
         state_ = ResponseParseState::StatusLine;
@@ -271,7 +274,7 @@ ResponseParseResult HttpResponseParser::finishHeaders() {
     if (error != std::errc{} || end != value.data() + value.size())
         return ResponseParseResult::BadResponse;
     if (length > limits_.max_body_bytes) return ResponseParseResult::BodyTooLarge;
-    expected_body_bytes_ = length;
+    fixed_body_length_ = length;
     state_ = length == 0 ? ResponseParseState::Complete : ResponseParseState::FixedBody;
     return ResponseParseResult::Complete;
 }

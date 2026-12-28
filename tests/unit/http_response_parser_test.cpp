@@ -5,6 +5,54 @@
 namespace pulsegate::http {
 namespace {
 
+TEST(HttpResponseParserTest, ExposesValidatedFixedBodyLengthOnlyForBodyFraming) {
+    net::Buffer input;
+    HttpResponseParser parser;
+    std::string body;
+    const auto headers = [&](std::string_view status, std::string_view fields, bool head = false) {
+        parser.reset(head);
+        input.clear();
+        EXPECT_FALSE(parser.fixedBodyLength());
+        input.append(status);
+        input.append(fields);
+        input.append("\r\n");
+        return parser.next(input, body);
+    };
+    constexpr auto ok = "HTTP/1.1 200 OK\r\n";
+    for (const auto fields : {"Content-Length: 0002\r\n", "Content-Length:\t2 \r\n"}) {
+        ASSERT_EQ(headers(ok, fields), ResponseParseResult::HeadersReady);
+        EXPECT_EQ(parser.fixedBodyLength(), 2U);
+        input.append("abextra");
+        body.clear();
+        ASSERT_EQ(parser.next(input, body), ResponseParseResult::BodyReady);
+        EXPECT_EQ(body, "ab");
+        EXPECT_EQ(parser.next(input, body), ResponseParseResult::Complete);
+        EXPECT_EQ(input.readableView(), "extra");
+    }
+    ASSERT_EQ(headers(ok, "Content-Length: 0\r\n"), ResponseParseResult::HeadersReady);
+    EXPECT_EQ(parser.fixedBodyLength(), 0U);
+    for (const auto fields :
+         {"Content-Length: 1\r\nContent-Length: 1\r\n",
+          "Content-Length: 1\r\nContent-Length: 2\r\n",
+          "Content-Length: 1\r\nTransfer-Encoding: chunked\r\n", "Content-Length: 1, 1\r\n",
+          "Content-Length: +1\r\n", "Content-Length: 1x\r\n", "Content-Length: \r\n"}) {
+        EXPECT_EQ(headers(ok, fields), ResponseParseResult::BadResponse);
+        EXPECT_FALSE(parser.fixedBodyLength());
+    }
+    EXPECT_EQ(headers(ok, "Content-Length: 1048577\r\n"), ResponseParseResult::BodyTooLarge);
+    EXPECT_FALSE(parser.fixedBodyLength());
+    for (const auto fields : {"Transfer-Encoding: chunked\r\n", ""}) {
+        ASSERT_EQ(headers(ok, fields), ResponseParseResult::HeadersReady);
+        EXPECT_FALSE(parser.fixedBodyLength());
+    }
+    ASSERT_EQ(headers(ok, "Content-Length: 9\r\n", true), ResponseParseResult::HeadersReady);
+    EXPECT_FALSE(parser.fixedBodyLength());
+    for (const auto status : {"HTTP/1.1 204 No Content\r\n", "HTTP/1.1 304 Not Modified\r\n"}) {
+        ASSERT_EQ(headers(status, "Content-Length: 9\r\n"), ResponseParseResult::HeadersReady);
+        EXPECT_FALSE(parser.fixedBodyLength());
+    }
+}
+
 TEST(HttpResponseParserTest, StreamsLargeBodiesThroughSmallWindowWithoutRetainingPayload) {
     for (const auto framing :
          {"Content-Length: 1048576\r\n", "Transfer-Encoding: chunked\r\n", ""}) {

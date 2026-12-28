@@ -109,7 +109,7 @@ class ProxySession : public std::enable_shared_from_this<ProxySession> {
                  net::asio::io_context::executor_type base_executor, UpstreamEndpoint upstream,
                  ProxyLimits limits = {}, UpstreamLease lease = {});
 
-    // Streams a chunked downstream response after upstream headers are
+    // Streams a validated fixed-length or chunked downstream response after headers are
     // available. On an error after headers, it returns an already-written
     // close response; an HTTP error body must never follow partial bytes.
     net::Awaitable<ProxyResult> forward(RequestContext& context, HttpRequest request);
