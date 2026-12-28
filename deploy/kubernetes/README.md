@@ -9,7 +9,10 @@
 示例使用本地镜像标签和 `imagePullPolicy: Never`，故必须将**同一准确版本**镜像加载到所有测试节点。Dockerfile 最后一个 stage 是 mock，必须显式区分 build target。下面仅适用于尚未使用这些示例标签的本地 kind 测试集群，从干净候选源码根目录执行。
 
 ```bash
-set -eu
+set -euo pipefail
+: "${KIND_TEST_CLUSTER:?Set the isolated kind cluster name}"
+: "${KUBE_CONTEXT:?Set the isolated test context}"
+test "$KUBE_CONTEXT" = "kind-$KIND_TEST_CLUSTER"
 test -z "$(git status --short)"
 sha=$(git rev-parse HEAD)
 gateway_image=pulsegate-gateway:p7-demo-v1
@@ -32,6 +35,7 @@ kind load docker-image --name "$KIND_TEST_CLUSTER" "$gateway_image" "$mock_image
 使用实际运行镜像预检内嵌 YAML，不启动服务、不联系上游。离线清单结构检查可以独立执行：
 
 ```bash
+set -euo pipefail
 python3 -B deploy/kubernetes/test_manifests.py -v
 python3 -c 'import yaml; print(yaml.safe_load(open("deploy/kubernetes/configmap.yaml"))["data"]["config.yaml"], end="")' |
   docker run --rm -i --network none "$gateway_image" --check-config /dev/stdin
@@ -40,11 +44,12 @@ python3 -c 'import yaml; print(yaml.safe_load(open("deploy/kubernetes/configmap.
 接下来显式指定已核对的空测试 namespace（不要使用默认或生产 context）。此处的 `KUBE_CONTEXT` 和 `TEST_NS` 由操作者设置；没有设定则停止。以下命令需 Bash，所有 Kubernetes 操作限定 context/namespace。
 
 ```bash
+set -euo pipefail
 : "${KUBE_CONTEXT:?Set the isolated test context}"
 : "${TEST_NS:?Set an unused test namespace}"
 k() { kubectl --context "$KUBE_CONTEXT" --namespace "$TEST_NS" "$@"; }
 # 必须新建成功，不接管已存在的 namespace。
-kubectl --context "$KUBE_CONTEXT" create namespace "$TEST_NS"
+kubectl --context "$KUBE_CONTEXT" create namespace "$TEST_NS" || exit 1
 
 k apply --dry-run=server -f deploy/kubernetes/
 k apply -f deploy/kubernetes/mock-upstream.yaml
@@ -67,6 +72,9 @@ k get pods -l app.kubernetes.io/name=pulsegate -o jsonpath='{range .items[*]}{.m
 更新失败后，在旧版本资源仍存在的前提下，按已记录的明确 revision 回退，而非假定上一个 revision 必然健康：
 
 ```bash
+set -euo pipefail
+: "${KNOWN_GOOD_REVISION:?Set the verified revision number}"
+[[ "$KNOWN_GOOD_REVISION" =~ ^[1-9][0-9]*$ ]] || exit 1
 k rollout history deployment/pulsegate
 k rollout undo deployment/pulsegate --to-revision="$KNOWN_GOOD_REVISION"
 k rollout status deployment/pulsegate --timeout=120s
