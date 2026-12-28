@@ -16,6 +16,7 @@
 | 发布前复用已完成的验收、按变更选择复测 | [发布验收复用清单](release-reuse.md) |
 | v2.0.0 发布范围、A 线实证与后续设计提案 | [v2.0.0 技术复盘](release-v2.0.md) · [v2 后续路线](roadmap-v2.md) |
 | 远端目录布局、独立检出和交接归档规范 | [远端布局](pulsegate-remote-plan.md#remote-layout) · [证据归档字段](pulsegate-remote-plan.md#remote-evidence) |
+| Kubernetes 双副本静态部署、滚动更新与回退 | [P7.1 部署示例](../deploy/kubernetes/README.md) |
 | 实际远端单机发布、回退与监控操作 | [Compose 发布手册](../deploy/compose/README.md) · [监控指南](../deploy/monitoring/README.md) |
 
 ## 实验报告

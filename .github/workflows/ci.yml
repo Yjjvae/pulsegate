@@ -246,6 +246,9 @@ jobs:
           docker compose exec -T gateway test -s /usr/share/doc/pulsegate/fmt.LICENSE
           docker compose exec -T gateway test -s /usr/share/doc/pulsegate/prometheus-cpp.LICENSE
           docker compose exec -T gateway pulsegate --check-config /etc/pulsegate/config.yaml
+          # Validate the embedded Kubernetes example through the actual gateway loader.
+          /usr/bin/python3 -c 'import yaml; print(yaml.safe_load(open("deploy/kubernetes/configmap.yaml"))["data"]["config.yaml"], end="")' |
+            docker compose exec -T gateway pulsegate --check-config /dev/stdin
           check_request() {
             local status
             status=$(curl --silent --show-error --max-time 4 -o "$body" -w '%{http_code}' "http://127.0.0.1:8080/api/$1")
