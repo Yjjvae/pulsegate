@@ -15,6 +15,8 @@
 [运行时](../src/runtime/asio_runtime.cpp)让多个 worker 共享一个 `io_context`。每条 [Session](../src/http/http_server.cpp) 用自己的 strand 串行处理连接状态，各端点的[连接池](../src/http/upstream_pool.cpp)用独立 strand 管理租约和等待队列。路由和代理事务分别见 [Router](../src/http/router.cpp) 和 [ReverseProxy](../src/http/reverse_proxy.cpp)。
 池 strand 与每条上游 TCP 连接的 strand 都从裸 `io_context` executor 创建，互不嵌套。连接自己的 strand 启动、完成和取消 socket 操作，完成后回到原下游 Session executor；代理状态、解析器、计时器与下游写入不迁移。连接池的容量、空闲连接与租约规则不因此改变。
 
+复用上游连接时，在其 owner strand 上发送首批请求字节之前执行一次非阻塞、非消费式 TCP 探测。已被对端关闭、重置或出现异常空闲数据的 socket 不再复用；原独占租约在同一请求总时限内建立新 TCP 连接，仍沿用原连接记录的生命周期和复用次数上限。此时尚未提交请求字节，因此不视为重放请求或后端故障。探测与实际写入之间仍可能发生对端关闭；开始发送后的真实异常按原故障切换与熔断规则处理，不新增同端点重试。
+
 ## 代理与响应边界
 
 代理会移除 hop-by-hop Header，并重建 `Host`、`X-Forwarded-For`、`X-Forwarded-Proto` 与

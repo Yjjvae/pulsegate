@@ -432,13 +432,33 @@ net::Awaitable<ProxyResult> ProxySession::forwardUntil(
         if (auto locked = weak.lock()) locked->cancelInExecutor(ProxyStopReason::TotalTimeout);
     });
     const auto cleanup = runtime::makeScopeExit([this] { disarmTimers(); });
-    if (!connection_->isOpen() && (!co_await resolve() || !co_await connect(context))) {
+    const bool reused = connection_->isOpen();
+    if (!reused && (!co_await resolve() || !co_await connect(context))) {
         co_return ProxyResult{.error = errorForStopReason(), .response = {}, .upstream = upstream_};
     }
     {
         const auto bytes =
             serializeUpstreamRequest(request, upstream_, context, limits_.public_authority);
-        if (!co_await sendRequest(bytes)) {
+        auto sent = co_await sendRequest(bytes, reused);
+        if (sent.stale_before_send) {
+            // The old physical socket was retired before any write. Keep the
+            // original exclusive lease, its conservative age/reuse budget,
+            // endpoint admission and absolute deadline. This is not replay.
+            const auto deadlineExpired = [this, deadline] {
+                // The total timer's callback may already be queued. Check the
+                // absolute deadline before each new phase of the replacement.
+                if (std::chrono::steady_clock::now() >= deadline)
+                    cancelInExecutor(ProxyStopReason::TotalTimeout);
+                return stop_reason_ != ProxyStopReason::None;
+            };
+            if (deadlineExpired() || !co_await resolve() || deadlineExpired() ||
+                !co_await connect(context) || deadlineExpired()) {
+                co_return ProxyResult{
+                    .error = errorForStopReason(), .response = {}, .upstream = upstream_};
+            }
+            sent = co_await sendRequest(bytes, false);
+        }
+        if (sent.error) {
             co_return ProxyResult{
                 .error = errorForStopReason(), .response = {}, .upstream = upstream_};
         }
@@ -486,17 +506,18 @@ net::Awaitable<bool> ProxySession::connect(const RequestContext& context) {
     co_return true;
 }
 
-net::Awaitable<bool> ProxySession::sendRequest(const std::string& bytes) {
+net::Awaitable<UpstreamConnection::WriteResult> ProxySession::sendRequest(const std::string& bytes,
+                                                                          bool validate_idle) {
     state_ = ProxyState::SendingRequest;
     armPhase(limits_.response_timeout, ProxyStopReason::ResponseTimeout);
-    const auto error = co_await connection_->write(net::asio::buffer(bytes));
+    const auto sent = co_await connection_->write(net::asio::buffer(bytes), validate_idle);
     phase_deadline_->disarm();
-    if (stop_reason_ != ProxyStopReason::None) co_return false;
-    if (error) {
-        if (stop_reason_ == ProxyStopReason::None) stop_reason_ = ProxyStopReason::InternalError;
-        co_return false;
-    }
-    co_return true;
+    // Cancellation/deadline wins even if the owner just retired an idle
+    // socket; never acquire a replacement for a cancelled transaction.
+    if (stop_reason_ != ProxyStopReason::None)
+        co_return UpstreamConnection::WriteResult{net::asio::error::operation_aborted};
+    if (sent.error) stop_reason_ = ProxyStopReason::InternalError;
+    co_return sent;
 }
 
 net::Awaitable<bool> ProxySession::writeFrame(RequestContext& context, std::string frame) {

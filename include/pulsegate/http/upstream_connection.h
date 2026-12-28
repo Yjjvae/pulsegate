@@ -23,15 +23,22 @@ class UpstreamConnection : public std::enable_shared_from_this<UpstreamConnectio
     [[nodiscard]] bool isOpen() const noexcept;
     net::Awaitable<net::ErrorCode> connect(net::tcp::resolver::results_type endpoints);
     // Callers keep buffers alive until the returned operation completes.
-    net::Awaitable<net::ErrorCode> write(net::asio::const_buffer bytes);
+    struct WriteResult {
+        net::ErrorCode error;
+        // True only if an idle probe retired the socket before any request
+        // bytes were submitted. Never inferred from async_write's result.
+        bool stale_before_send{false};
+    };
+    net::Awaitable<WriteResult> write(net::asio::const_buffer bytes, bool validate_idle = false);
     net::Awaitable<std::pair<net::ErrorCode, std::size_t>> read(net::asio::mutable_buffer bytes);
     void cancelAndClose();
 
    private:
     static net::Awaitable<net::ErrorCode> connectOnOwner(
         std::shared_ptr<UpstreamConnection> self, net::tcp::resolver::results_type endpoints);
-    static net::Awaitable<net::ErrorCode> writeOnOwner(std::shared_ptr<UpstreamConnection> self,
-                                                       net::asio::const_buffer bytes);
+    static net::Awaitable<WriteResult> writeOnOwner(std::shared_ptr<UpstreamConnection> self,
+                                                    net::asio::const_buffer bytes,
+                                                    bool validate_idle);
     static net::Awaitable<std::pair<net::ErrorCode, std::size_t>> readOnOwner(
         std::shared_ptr<UpstreamConnection> self, net::asio::mutable_buffer bytes);
     void cancelAndCloseInStrand();

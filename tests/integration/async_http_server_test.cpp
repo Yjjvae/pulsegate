@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <netinet/tcp.h>
 
 #include <array>
 #include <atomic>
@@ -1567,6 +1568,183 @@ TEST(AsyncHttpServerTest, PoolTimeoutBalancesWaitersWithoutCountingAnotherConnec
     EXPECT_NE(metrics.find("pulsegate_upstream_connect_duration_seconds_count{"),
               std::string::npos);
     EXPECT_EQ(upstream.connections.load(), 1U);
+}
+
+// Fill three independent leased connections before answering. They stay idle
+// until the test observes all three completed proxy transactions, then the
+// peer closes or sends an unexpected idle byte. No production timeout is
+// shortened and no arbitrary sleep is used to establish the idle boundary.
+class IdleRetiringUpstream {
+   public:
+    enum class Mode { Fin, Reset, UnexpectedByte };
+    static constexpr std::size_t count = 3;
+    explicit IdleRetiringUpstream(Mode mode) : retired_(retired_promise_.get_future()) {
+        asio::co_spawn(context_, serve(mode), asio::detached);
+        worker_ = std::jthread([this] { context_.run(); });
+    }
+    ~IdleRetiringUpstream() {
+        context_.stop();
+        worker_.join();
+    }
+    pulsegate::http::UpstreamEndpoint endpoint() const {
+        return {.host = "127.0.0.1", .service = std::to_string(port_)};
+    }
+    bool retire() {
+        asio::post(context_, [this] { gate_.expires_at(std::chrono::steady_clock::now()); });
+        return retired_.wait_for(std::chrono::seconds(2)) == std::future_status::ready &&
+               retired_.get();
+    }
+    std::atomic_size_t accepted{0};
+    std::atomic_size_t posts{0};
+    std::atomic_size_t retired_request_bytes{0};
+    std::atomic_bool finished{false};
+
+   private:
+    asio::awaitable<void> serve(Mode mode) {
+        std::vector<tcp::socket> idle;
+        for (std::size_t i = 0; i < count; ++i) {
+            auto socket = co_await acceptor_.async_accept(asio::use_awaitable);
+            ++accepted;
+            std::string request;
+            co_await asio::async_read_until(socket, asio::dynamic_buffer(request), "\r\n\r\n",
+                                            asio::use_awaitable);
+            EXPECT_TRUE(request.starts_with("GET /proxy/item "));
+            idle.push_back(std::move(socket));
+        }
+        const std::string_view keep =
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nOK";
+        for (auto& socket : idle)
+            co_await asio::async_write(socket, asio::buffer(keep), asio::use_awaitable);
+        boost::system::error_code ignored;
+        co_await gate_.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+        for (auto& socket : idle) {
+            if (mode == Mode::Fin) {
+                socket.shutdown(tcp::socket::shutdown_send);
+            } else if (mode == Mode::Reset) {
+                socket.set_option(asio::socket_base::linger(true, 0));
+                socket.close();
+            } else {
+                co_await asio::async_write(socket, asio::buffer("!", 1), asio::use_awaitable);
+            }
+        }
+        if (mode != Mode::Reset) {
+            // Observe the actual Linux TCP acknowledgement, rather than
+            // assuming a scheduled FIN or data byte has arrived at the peer.
+            asio::steady_timer poll(context_);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            for (;;) {
+                bool ready = true;
+                for (auto& socket : idle) {
+                    tcp_info info{};
+                    socklen_t len = sizeof(info);
+                    if (::getsockopt(socket.native_handle(), IPPROTO_TCP, TCP_INFO, &info, &len) ||
+                        (mode == Mode::Fin ? info.tcpi_state != TCP_FIN_WAIT2
+                                           : info.tcpi_unacked != 0)) {
+                        ready = false;
+                        break;
+                    }
+                }
+                if (ready) break;
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    retired_promise_.set_value(false);
+                    co_return;
+                }
+                poll.expires_after(std::chrono::milliseconds(1));
+                co_await poll.async_wait(asio::use_awaitable);
+            }
+        }
+        retired_promise_.set_value(true);
+        for (std::size_t i = 0; i < count; ++i) {
+            auto socket = co_await acceptor_.async_accept(asio::use_awaitable);
+            ++accepted;
+            std::string request;
+            const auto header = co_await asio::async_read_until(
+                socket, asio::dynamic_buffer(request), "\r\n\r\n", asio::use_awaitable);
+            EXPECT_TRUE(request.starts_with("POST /proxy/item "));
+            if (request.size() == header)
+                co_await asio::async_read(socket, asio::dynamic_buffer(request),
+                                          asio::transfer_exactly(1), asio::use_awaitable);
+            EXPECT_EQ(request.substr(header), "x");
+            ++posts;
+            const std::string_view response =
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
+            co_await asio::async_write(socket, asio::buffer(response), asio::use_awaitable);
+        }
+        // The retired peers retained in this fixture must not have received
+        // even a prefix of the subsequently submitted non-idempotent requests.
+        for (auto& socket : idle) {
+            if (!socket.is_open()) continue;
+            char peek;
+            const auto received = ::recv(socket.native_handle(), &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+            if (received > 0) ++retired_request_bytes;
+        }
+        finished.store(true, std::memory_order_release);
+    }
+
+    asio::io_context context_;
+    tcp::acceptor acceptor_{context_, tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0)};
+    const unsigned short port_ = acceptor_.local_endpoint().port();
+    asio::steady_timer gate_{context_, std::chrono::steady_clock::time_point::max()};
+    std::promise<bool> retired_promise_;
+    std::future<bool> retired_;
+    std::jthread worker_;
+};
+
+TEST(AsyncHttpServerTest, RetiresStaleIdleSocketsBeforeSubmittingPost) {
+    for (const auto mode : {IdleRetiringUpstream::Mode::Fin, IdleRetiringUpstream::Mode::Reset,
+                            IdleRetiringUpstream::Mode::UnexpectedByte}) {
+        IdleRetiringUpstream upstream(mode);
+        pulsegate::http::ProxyLimits limits;
+        limits.pool_limits.max_connections = IdleRetiringUpstream::count;
+        limits.pool_limits.max_idle_connections = IdleRetiringUpstream::count;
+        limits.circuit_breaker.failure_threshold = 1;
+        ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, limits);
+        gateway.startSecondWorker();
+        asio::io_context context;
+        std::vector<tcp::socket> warm;
+        for (std::size_t i = 0; i < IdleRetiringUpstream::count; ++i) {
+            warm.emplace_back(context);
+            warm.back().connect(gateway.endpoint());
+            asio::write(warm.back(), asio::buffer(kPoolRequest));
+        }
+        for (auto& socket : warm) {
+            ResponseReader reader(socket);
+            const auto response = reader.readResponse();
+            EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
+            EXPECT_TRUE(response.ends_with("2\r\nOK\r\n0\r\n\r\n"));
+        }
+        ASSERT_TRUE(waitUntil([&] {
+            return gateway.metrics().find("pulsegate_proxy_duration_seconds_count 3\n") !=
+                   std::string::npos;
+        }));
+        ASSERT_EQ(upstream.accepted.load(), 3U);
+        ASSERT_TRUE(upstream.retire());
+        for (std::size_t i = 0; i < IdleRetiringUpstream::count; ++i) {
+            const auto response = exchange(
+                gateway, {"POST /proxy/item HTTP/1.1\r\nHost: demo\r\nContent-Length: 1\r\n"
+                          "Connection: close\r\n\r\nx"});
+            EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
+            EXPECT_TRUE(response.ends_with("2\r\nOK\r\n0\r\n\r\n"));
+        }
+        ASSERT_TRUE(waitUntil([&] {
+            return gateway.metrics().find("pulsegate_proxy_duration_seconds_count 6\n") !=
+                   std::string::npos;
+        }));
+        EXPECT_EQ(upstream.accepted.load(), 6U);
+        EXPECT_EQ(upstream.posts.load(), 3U);
+        ASSERT_TRUE(waitUntil([&] { return upstream.finished.load(std::memory_order_acquire); }));
+        EXPECT_EQ(upstream.retired_request_bytes.load(), 0U);
+        EXPECT_EQ(gateway.health().consecutive_failures, 0U);
+        const auto metrics = gateway.metrics();
+        EXPECT_TRUE(hasUpstreamSample(metrics, "state=\"closed\"", upstream.endpoint().service));
+        EXPECT_EQ(metrics.find("result=\"truncated\""), std::string::npos);
+        EXPECT_EQ(metrics.find("result=\"connect_failure\""), std::string::npos);
+        const auto connect = metrics.find("pulsegate_upstream_connect_duration_seconds_count{");
+        ASSERT_NE(connect, std::string::npos);
+        EXPECT_TRUE(
+            metrics.substr(connect, metrics.find('\n', connect) - connect).ends_with("} 6"));
+        EXPECT_EQ(metrics.find("result=\"circuit_open\""), std::string::npos);
+    }
 }
 
 TEST(AsyncHttpServerTest, ReusesAnEligibleUpstreamConnectionAcrossTransactions) {
