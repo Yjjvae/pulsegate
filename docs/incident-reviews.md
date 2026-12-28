@@ -64,4 +64,6 @@ Redis 执行扣减后，回复可能丢失。每次检查只提交一次 EVAL，
 
 基线源码中总池和空闲保留容量不同，默认 idle=8；endpoint 池以及连接 strand 还嵌套于请求来源的 executor。二者为调查线索：先单独验证 strand 解耦，再固定拓扑验证 idle 上限，保留保护与生命周期回归。详见 [T3.0 容量记录](benchmarks/t3-capacity-profile.md)。已验证的 10,000 低活跃长连接不等于 10,000 活跃请求，1000 活跃仍未稳定通过；没有在此条复盘声称尚未实测的产品修复收益。
 
-后续同一 boot 的 Strand-only A/B，原网关正式段出现 228,318 次 503 和 108 次 504，候选预热仍有 17 次 504、未进入正式段。两版均 LIMITED，首末 direct 全正确且波动 −0.57%。不能将原版正式与候选预热横比得出收益；该候选没有解决 1000 活跃零错误门。保留[首轮对照证据](benchmarks/t3-capacity-profile.md#6-strand-only-首轮同机对照limited)，后续固定 strand、调整 idle 上限再验证。
+后续同一 boot 的 Strand-only A/B，原网关正式段出现 228,318 次 503 和 108 次 504，候选预热仍有 17 次 504、未进入正式段。两版均 LIMITED，首末 direct 全正确且波动 −0.57%。同阶段预热归一化成功 RPS 与连接周转也未支持 strand 单独改善本负载，不能将原版正式与候选预热横比得出收益。保留[首轮对照证据](benchmarks/t3-capacity-profile.md#strand-only)。
+
+随后在同一组合网关 ELF 下仅将 idle 8→1000，预热成功新建连接数从 20,379 降为 989、TCP connect timeout 从 115 降为 0，正式 148,735 个完整正确响应。Hot-only 无 strand 改动也完成 1000 活跃探索，因此不能认定 strand 是本负载达标必要条件。维护者选择保留独立 executor 所有权架构；最终组合复测 1000 活跃正式 145,885 次全正确（14,518.87 RPS），10,000 低活跃连接驻留再次通过，但第一窗口默认 2000 过载的两次未知传输错误仍 LIMITED。1000/512 为该负载的均衡候选，512/512 则明确触发容量保护；配置自适应仅作为固定 profile 切换、滞回/冷却的后续提案。完整证据和适用范围见 [T3.0 报告](benchmarks/t3-capacity-profile.md)。
