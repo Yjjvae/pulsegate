@@ -4,6 +4,8 @@
 
 ## 2026-12-28 状态更新
 
+[T3.1 分段写入响应块](benchmarks/t31-scatter-gather.md)完成同机 A/B：[候选 #79](https://github.com/Yjjvae/pulsegate/pull/79) 的 1 MiB 网关 CPU 秒/GiB +0.21%，仅 2/4 对改善，未达到至少降低 5% 且 3/4 对改善的采用条件。34 个正式窗口完整正确；保留负结果，不建议合入此候选。
+
 [P7.3 双节点 Redis 共享限流](benchmarks/p73-kubernetes-redis-quota.md)已限定通过：扩容、替换、兼容配置滚更及回退均未重置额度；隔离 Redis Service 时严格路由返回 503，恢复后继续使用未满一枚令牌的原桶。前段 19 次与同桶续测 13 次合计 32/32 符合预期，严格放行共 4 次。本轮不验证 Redis 高可用、持久化或吞吐。
 
 P7.1 启动时记录：新增[双副本静态 Kubernetes 部署示例](../deploy/kubernetes/README.md)，使用现有信号与停机机制。当前清单候选不代表实际集群验收；待记录正常删除、在途排空、滚动更新与错误配置回退的实证。P7.3 与 P6 未在本次实施。

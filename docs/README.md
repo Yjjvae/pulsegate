@@ -30,6 +30,7 @@
 | A2 日志尾延迟、Redis 共享检查开销、默认挂起上限与受控故障 | [ECS 日志开销](benchmarks/a2-logging-cost.md) · [ECS Redis 开销](benchmarks/a2-redis-cost.md) |
 | T0/T1 小响应延迟方向、T2 历史候选的正确性与响应大小取舍；后续 NODELAY+B16 合入及适用边界 | [T2 历史报告](benchmarks/t2-downstream-nodelay.md) · [PR #70](https://github.com/Yjjvae/pulsegate/pull/70) |
 | T3.0 连接驻留、活跃请求边界和建连/熔断故障定位（有限结论） | [T3.0 容量摸底](benchmarks/t3-capacity-profile.md) |
+| T3.1 保持 chunked 格式，仅改为分段写入，能否降低单位 CPU 成本？ | [4 核同机对照：未达到采用门槛](benchmarks/t31-scatter-gather.md) |
 | P7.2 真实 Kubernetes 双节点容量与长空闲 stale TCP 修复（限定范围通过） | [P7.2 实证报告](benchmarks/p72-kubernetes-capacity.md) |
 | P7.3 双节点共享 Redis 配额能否跨网关生命周期保持、Redis 不可达时如何处理 | [P7.3 正确性验收](benchmarks/p73-kubernetes-redis-quota.md) |
 | 连接复用、排队和传输完整性 | [P0 故障基线](benchmarks/p0-proxy-baseline.md) · [P1 修复复测](benchmarks/p1-proxy-baseline.md) · [ECS 首轮回归](benchmarks/ecs-first-regression.md) |
