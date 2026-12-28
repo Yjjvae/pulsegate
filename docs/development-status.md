@@ -4,7 +4,7 @@
 
 ## 2026-12-28 状态更新
 
-[T3.0 容量摸底](benchmarks/t3-capacity-profile.md)已取得 10,000 条低活跃连接的同 socket 复用证据；1000 活跃正式窗口仍为 LIMITED，证实 TCP 建连超时与熔断放大，未通过更高活跃档位。源码调查提出空闲保留上限和 nested strand 两轴线索，当前工作先对 strand 单变量验证，再独立验证 idle 上限；尚无新产品性能结论。详细故障追溯见[复盘](incident-reviews.md)。
+[T3.0 容量摸底](benchmarks/t3-capacity-profile.md)已取得 10,000 条低活跃连接的同 socket 复用证据；1000 活跃正式窗口仍为 LIMITED，观察到 TCP 建连超时及大量熔断拒绝，未通过更高活跃档位。源码调查提出空闲保留上限和 nested strand 两轴线索，当前工作先对 strand 单变量验证，再独立验证 idle 上限；尚无新产品性能结论。详细故障追溯见[复盘](incident-reviews.md)。
 
 ## 2026-12-27 状态更新
 
