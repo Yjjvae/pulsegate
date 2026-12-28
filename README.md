@@ -60,4 +60,5 @@ ctest --preset debug --output-on-failure --no-tests=error
 - [运行行为](docs/gateway.md)涵盖请求路径、连接复用、超时、故障转移和共享限流。
 - [指标说明](docs/metrics.md)区分排队、建连与代理总耗时。[故障复盘](docs/incident-reviews.md)记录复现条件、根因和修复依据。
 - [压测方法](benchmarks/README.md)区分本地健康检查和实际代理流量。[实验报告索引](docs/README.md#实验报告)按验证目标组织结果。
+- [Kubernetes 双副本部署示例](deploy/kubernetes/README.md)（P7.1，静态配置；不代表生产集群验收）。
 - [贡献约定](CONTRIBUTING.md)说明分支、提交和 PR 规范。[文档索引](docs/README.md)汇总开发、部署、规划与历史记录。

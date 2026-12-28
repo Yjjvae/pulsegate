@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pulsegate
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  minReadySeconds: 3
+  progressDeadlineSeconds: 120
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pulsegate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pulsegate
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          # Local demonstration only; load the exact version into every test node.
+          image: pulsegate-gateway:p7-demo-v1
+          imagePullPolicy: Never
+          args: ["--config", "/etc/pulsegate/config.yaml"]
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/pulsegate
+              readOnly: true
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 2
+          # Allow EndpointSlice and dataplane updates to propagate before TERM.
+          # This bounded delay does not guarantee that traffic has been removed.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sleep", "5"]
+      volumes:
+        - name: config
+          configMap:
+            name: pulsegate-config-v1
+            items:
+              - key: config.yaml
+                path: config.yaml

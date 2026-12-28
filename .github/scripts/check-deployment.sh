@@ -8,6 +8,7 @@ for script in check health activate; do
 done
 /usr/bin/python3 -B deploy/compose/test_release.py -v
 /usr/bin/python3 -B deploy/monitoring/test_validate_dashboard.py -v
+/usr/bin/python3 -B deploy/kubernetes/test_manifests.py -v
 
 # These commands validate configuration only; they do not start a Compose project.
 docker compose config --quiet

@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pulsegate-config-v1
+immutable: true
+data:
+  config.yaml: |
+    server:
+      listen_host: 0.0.0.0
+      listen_port: 8080
+      io_threads: 1
+      max_connections: 1024
+      graceful_shutdown_ms: 15000
+
+    routes:
+      - path_prefix: /api/
+        upstream: demo
+
+    upstreams:
+      - name: demo
+        endpoints:
+          - mock-upstream:9000
+        max_connections_per_endpoint: 64
+        max_idle_connections_per_endpoint: 8
+
+    logging:
+      level: info
+      format: json
