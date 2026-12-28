@@ -292,10 +292,10 @@ net::Awaitable<void> HttpSession::run() {
                         session->current_proxy_ = std::move(proxy);
                     }
                 },
-            .write_downstream = [weak =
-                                     weak_from_this()](std::string bytes) -> net::Awaitable<bool> {
+            .write_downstream =
+                [weak = weak_from_this()](DownstreamFrame frame) -> net::Awaitable<bool> {
                 if (auto session = weak.lock()) {
-                    co_return co_await session->writeDownstream(std::move(bytes));
+                    co_return co_await session->writeDownstream(frame);
                 }
                 co_return false;
             },
@@ -403,14 +403,14 @@ net::Awaitable<void> HttpSession::writeResponse(const HttpResponse& response, bo
     }
 }
 
-net::Awaitable<bool> HttpSession::writeDownstream(std::string bytes) {
-    response_bytes_ += bytes.size();
-    observability_->metrics().addOutputBufferBytes(bytes.size());
+net::Awaitable<bool> HttpSession::writeDownstream(const DownstreamFrame& frame) {
+    const auto size = frame.wireSize();
+    response_bytes_ += size;
+    observability_->metrics().addOutputBufferBytes(size);
     const auto remove_buffered = runtime::makeScopeExit(
-        [this, size = bytes.size()] { observability_->metrics().removeOutputBufferBytes(size); });
+        [this, size] { observability_->metrics().removeOutputBufferBytes(size); });
     net::ErrorCode error;
-    co_await net::asio::async_write(socket_, net::asio::buffer(bytes),
-                                    net::asio::redirect_error(net::use_awaitable, error));
+    co_await frame.asyncWriteTo(socket_, net::asio::redirect_error(net::use_awaitable, error));
     if (error) {
         if (stop_reason_ == StopReason::None) {
             stop_reason_ = StopReason::PeerClosed;

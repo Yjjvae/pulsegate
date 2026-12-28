@@ -37,10 +37,17 @@ namespace {
 
 namespace asio = boost::asio;
 using tcp = asio::ip::tcp;
+using pulsegate::http::DownstreamFrame;
 using pulsegate::http::HttpServer;
 using pulsegate::http::SessionLimits;
 using pulsegate::http::StopReason;
 using pulsegate::net::ListenConfig;
+
+std::string wireBytes(const DownstreamFrame& frame) {
+    std::string bytes(frame.wireSize(), '\0');
+    asio::buffer_copy(asio::buffer(bytes), frame.buffers());
+    return bytes;
+}
 
 constexpr std::string_view kHealthRequest =
     "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
@@ -287,12 +294,13 @@ class ProxyRunningServer {
                         if (fault != WriteFault::None) {
                             request_context.write_downstream =
                                 [fault, write = std::move(request_context.write_downstream)](
-                                    std::string bytes) -> pulsegate::net::Awaitable<bool> {
+                                    DownstreamFrame frame) -> pulsegate::net::Awaitable<bool> {
+                                const auto bytes = wireBytes(frame);
                                 if (fault == WriteFault::CancelFinalChunk && bytes == "0\r\n\r\n")
                                     co_return false;
                                 if (fault == WriteFault::ThrowOnBody && !bytes.starts_with("HTTP/"))
                                     throw std::runtime_error("simulated write failure");
-                                co_return co_await write(std::move(bytes));
+                                co_return co_await write(std::move(frame));
                             };
                         }
                         co_return co_await proxy(request_context, std::move(request));
@@ -1799,16 +1807,16 @@ TEST(AsyncHttpServerTest, LateCancellationOfCompletedSessionCannotCloseReusedTra
         EXPECT_TRUE(first_owner.running_in_this_thread());
         if (auto session = next.lock()) completed = std::move(session);
     };
-    first.write_downstream = [&](std::string bytes) -> pulsegate::net::Awaitable<bool> {
+    first.write_downstream = [&](DownstreamFrame frame) -> pulsegate::net::Awaitable<bool> {
         EXPECT_TRUE(first_owner.running_in_this_thread());
-        first_frames += bytes;
+        first_frames += wireBytes(frame);
         co_return true;
     };
     RequestContext second{};
     second.executor = second_owner;
-    second.write_downstream = [&](std::string bytes) -> pulsegate::net::Awaitable<bool> {
+    second.write_downstream = [&](DownstreamFrame frame) -> pulsegate::net::Awaitable<bool> {
         EXPECT_TRUE(second_owner.running_in_this_thread());
-        second_frames += bytes;
+        second_frames += wireBytes(frame);
         co_return true;
     };
     HttpRequest request;

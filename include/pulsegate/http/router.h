@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "pulsegate/http/downstream_frame.h"
 #include "pulsegate/http/http_request.h"
 #include "pulsegate/http/http_response.h"
 #include "pulsegate/http/observability.h"
@@ -31,7 +32,7 @@ struct RequestContext {
     // A proxy handler registers its in-flight transaction here. HttpSession
     // invokes it only from its own executor when shutdown/close is observed.
     std::function<void(std::weak_ptr<ProxySession>)> set_current_proxy;
-    std::function<net::Awaitable<bool>(std::string)> write_downstream;
+    std::function<net::Awaitable<bool>(DownstreamFrame)> write_downstream;
     std::function<void()> cancel_downstream_write{};
     std::string route_name{"unmatched"};
     std::shared_ptr<Observability> observability{};

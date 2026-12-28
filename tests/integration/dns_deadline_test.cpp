@@ -55,7 +55,7 @@ class DnsDeadlineTest : public ::testing::Test {
    protected:
     void SetUp() override {
         context.executor = net::asio::make_strand(io);
-        context.write_downstream = [](std::string) -> net::Awaitable<bool> { co_return true; };
+        context.write_downstream = [](DownstreamFrame) -> net::Awaitable<bool> { co_return true; };
         entered = false;
         released = false;
         healthy_lookups = 0;

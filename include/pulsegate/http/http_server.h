@@ -54,7 +54,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
     net::Awaitable<void> run();
     net::Awaitable<std::optional<HttpRequest>> readRequest();
     net::Awaitable<void> writeResponse(const HttpResponse& response, bool head_request);
-    net::Awaitable<bool> writeDownstream(std::string bytes);
+    net::Awaitable<bool> writeDownstream(const DownstreamFrame& frame);
     net::Awaitable<void> writeParserError(ParseResult result);
     void armReadDeadline();
     void stopInExecutor(StopReason reason);
