@@ -128,7 +128,7 @@ class ProxySession : public std::enable_shared_from_this<ProxySession> {
     net::Awaitable<UpstreamConnection::WriteResult> sendRequest(const std::string& bytes,
                                                                 bool validate_idle);
     net::Awaitable<ProxyResult> forwardResponse(RequestContext& context, bool head, bool close);
-    net::Awaitable<bool> writeFrame(RequestContext& context, std::string frame);
+    net::Awaitable<bool> writeFrame(RequestContext& context, DownstreamFrame frame);
     void cancelInExecutor(ProxyStopReason reason);
     void armPhase(std::chrono::milliseconds timeout, ProxyStopReason reason);
     void disarmTimers();

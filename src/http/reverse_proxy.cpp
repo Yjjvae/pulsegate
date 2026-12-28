@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/ip/address.hpp>
-#include <charconv>
 #include <stdexcept>
 #include <utility>
 
@@ -121,16 +120,6 @@ std::string serializeStreamingHead(const HttpResponse& response, std::string_vie
     bytes.append("X-Request-Id: ").append(request_id);
     bytes.append(close ? "\r\nConnection: close\r\n\r\n" : "\r\nConnection: keep-alive\r\n\r\n");
     return bytes;
-}
-
-std::string chunkFrame(std::string body) {
-    char prefix[2 * sizeof(std::size_t) + 2];
-    auto end = std::to_chars(std::begin(prefix), std::end(prefix) - 2, body.size(), 16).ptr;
-    *end++ = '\r';
-    *end++ = '\n';
-    body.insert(0, prefix, static_cast<std::size_t>(end - prefix));
-    body.append("\r\n");
-    return body;
 }
 
 std::string_view outcomeName(ProxyError error) {
@@ -520,7 +509,7 @@ net::Awaitable<UpstreamConnection::WriteResult> ProxySession::sendRequest(const 
     co_return sent;
 }
 
-net::Awaitable<bool> ProxySession::writeFrame(RequestContext& context, std::string frame) {
+net::Awaitable<bool> ProxySession::writeFrame(RequestContext& context, DownstreamFrame frame) {
     writing_ = true;
     const auto cleanup = runtime::makeScopeExit([this] {
         writing_ = false;
@@ -562,14 +551,14 @@ net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& contex
             // Coalesce adjacent chunks from one read only. The frame owns all
             // payload bytes before the downstream write can suspend.
             if (parser_.headerComplete() && input_.readableBytes() != 0)
-                body.reserve(input_.readableBytes() + 2 * sizeof(std::size_t) + 4);
+                body.reserve(input_.readableBytes());
             auto parsed = parser_.next(input_, body);
             if (parsed == ResponseParseResult::HeadersReady) {
                 const auto& response = parser_.response();
                 no_body = head || response.status_code == 204 || response.status_code == 304;
                 auto header = serializeStreamingHead(response, context.request_id, no_body, close);
                 write_started = true;
-                if (!co_await writeFrame(context, std::move(header)))
+                if (!co_await writeFrame(context, DownstreamFrame(std::move(header))))
                     co_return finish(errorForStopReason());
                 sent_status = response.status_code;
                 continue;
@@ -580,17 +569,17 @@ net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& contex
                                      ? ProxyError::UpstreamBodyTooLarge
                                      : ProxyError::UpstreamProtocol);
             if (!body.empty()) {
-                auto frame = chunkFrame(std::move(body));
+                auto frame = DownstreamFrame::chunk(std::move(body));
                 auto* metrics = context.observability ? &context.observability->metrics() : nullptr;
-                if (metrics) metrics->addProxyBodyFrame(frame.size());
-                const auto accounted = runtime::makeScopeExit([metrics, size = frame.size()] {
+                if (metrics) metrics->addProxyBodyFrame(frame.wireSize());
+                const auto accounted = runtime::makeScopeExit([metrics, size = frame.wireSize()] {
                     if (metrics) metrics->removeProxyBodyFrame(size);
                 });
                 if (!co_await writeFrame(context, std::move(frame)))
                     co_return finish(errorForStopReason());
             }
             if (parsed == ResponseParseResult::Complete) {
-                if (!no_body && !co_await writeFrame(context, "0\r\n\r\n"))
+                if (!no_body && !co_await writeFrame(context, DownstreamFrame("0\r\n\r\n")))
                     co_return finish(errorForStopReason());
                 co_return finish(ProxyError::None);
             }
