@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/signal_set.hpp>
 #include <chrono>
@@ -180,26 +181,55 @@ int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path
             if (error) return;
             if (signal == SIGHUP) {
                 if (manager) {
-                    manager->requestReload([manager, observability](
-                                               pulsegate::http::ConfigReloadResult result) {
-                        if (result.published) {
-                            const auto logging = manager->snapshot()->value.logging;
-                            observability->setLogging(pulsegate::http::parseLogLevel(logging.level),
-                                                      logging.format == "json");
-                            std::cerr << "PulseGate configuration snapshot reloaded\n";
-                        } else if (!result.restart_required.empty()) {
-                            std::cerr << "PulseGate configuration change requires restart:";
-                            for (const auto& field : result.restart_required)
-                                std::cerr << ' ' << field;
-                            std::cerr << '\n';
-                        } else {
-                            for (const auto& issue : result.errors) {
-                                std::cerr
-                                    << "PulseGate configuration reload failed: " << issue.format()
-                                    << '\n';
+                    manager->requestReload(
+                        [manager, observability](pulsegate::http::ConfigReloadResult result) {
+                            if (result.published) {
+                                const auto logging = manager->snapshot()->value.logging;
+                                observability->setLogging(
+                                    pulsegate::http::parseLogLevel(logging.level),
+                                    logging.format == "json");
+                                std::cerr << "PulseGate configuration snapshot reloaded\n";
+                            } else if (!result.restart_required.empty()) {
+                                std::cerr << "PulseGate configuration change requires restart:";
+                                for (const auto& field : result.restart_required)
+                                    std::cerr << ' ' << field;
+                                std::cerr << '\n';
+                            } else {
+                                for (const auto& issue : result.errors) {
+                                    std::cerr << "PulseGate configuration reload failed: "
+                                              << issue.format() << '\n';
+                                }
                             }
-                        }
-                    });
+                        },
+                        [&proxies](const pulsegate::http::Config& before,
+                                   const pulsegate::http::Config& after,
+                                   std::function<void()> done) {
+                            using pulsegate::http::ReverseProxy;
+                            using pulsegate::http::PoolLimits;
+                            std::vector<std::pair<ReverseProxy, PoolLimits>> updates;
+                            for (std::size_t i = 0; i < after.upstreams.size(); ++i) {
+                                const auto& old_pool = before.upstreams[i].proxy_limits.pool_limits;
+                                const auto& upstream = after.upstreams[i];
+                                const auto& new_pool = upstream.proxy_limits.pool_limits;
+                                if (old_pool.max_connections != new_pool.max_connections ||
+                                    old_pool.max_idle_connections != new_pool.max_idle_connections)
+                                    updates.emplace_back(proxies.at(upstream.name), new_pool);
+                            }
+                            if (updates.empty()) {
+                                done();
+                                return;
+                            }
+                            auto remaining =
+                                std::make_shared<std::atomic<std::size_t>>(updates.size());
+                            for (const auto& [proxy, pool] : updates) {
+                                proxy.updatePoolCapacity(pool.max_connections,
+                                                         pool.max_idle_connections,
+                                                         [remaining, done] {
+                                                             if (remaining->fetch_sub(1) == 1)
+                                                                 done();
+                                                         });
+                            }
+                        });
                 }
                 wait_signal();
                 return;

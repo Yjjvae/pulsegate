@@ -156,6 +156,9 @@ class ReverseProxy {
     ReverseProxy(std::vector<UpstreamEndpoint> upstreams, ProxyLimits limits = {});
     net::Awaitable<HttpResponse> operator()(RequestContext& context, HttpRequest request) const;
     [[nodiscard]] std::shared_ptr<HealthStateStore> health() const noexcept;
+    // Change only pool capacities; preserve endpoint resources and health.
+    void updatePoolCapacity(std::size_t connections, std::size_t idle_connections,
+                            std::function<void()> applied) const;
     void stop() const;
 
    private:
@@ -164,7 +167,9 @@ class ReverseProxy {
                                             std::chrono::steady_clock::time_point deadline) const;
     struct State {
         State(std::vector<UpstreamEndpoint> values, ProxyLimits configured_limits)
-            : upstreams(std::move(values)), limits(std::move(configured_limits)) {}
+            : upstreams(std::move(values)),
+              limits(std::move(configured_limits)),
+              pool_creation_limits(limits.pool_limits) {}
         std::vector<UpstreamEndpoint> upstreams;
         ProxyLimits limits;
         std::shared_ptr<HealthStateStore> health;
@@ -172,6 +177,9 @@ class ReverseProxy {
         [[nodiscard]] std::shared_ptr<UpstreamPool> poolFor(std::size_t index,
                                                             net::asio::any_io_executor executor);
         mutable std::mutex pools_mutex;
+        // Capacity for endpoints whose pool has not been constructed yet.
+        // Protected by pools_mutex; transaction limits remain immutable.
+        PoolLimits pool_creation_limits;
         bool stopping{false};
         std::vector<std::shared_ptr<UpstreamPool>> pools;
         std::atomic<std::size_t> next{0};

@@ -23,7 +23,7 @@
 | `--proxy-cache-ttl-ms`、`--proxy-cache-max-bytes`、`--proxy-cache-entry-max-bytes`、`--proxy-cache-shards` | 移除这些参数和整个 `routes[].cache` 块，网关不再提供响应缓存 |
 | `--document-root` | 主程序不再注册静态文件路由。需独立提供静态服务。静态组件及单测已迁入 examples |
 
-删除 `server.output_high_water_bytes`、`server.output_low_water_bytes` 和 `upstreams[].pool_shards`。这三个旧字段没有接入运行路径，没有等价替代项。每个上游端点有自己的池，容量用 `max_connections_per_endpoint` 设置。请求头和正文的配置上限分别是 64 KiB 和 16 MiB，默认值分别是 16 KiB 和 1 MiB。上游地址使用主机名或 IP 和数字端口，IPv6 例如 `[::1]:9001`。
+删除 `server.output_high_water_bytes`、`server.output_low_water_bytes` 和 `upstreams[].pool_shards`。这三个旧字段没有接入运行路径，没有等价替代项。每个上游端点有自己的池，总容量用 `max_connections_per_endpoint` 设置，空闲容量用 `max_idle_connections_per_endpoint` 设置（缺省为 min(8, 总容量)，显式值在 1 到总容量之间）。请求头和正文的配置上限分别是 64 KiB 和 16 MiB，默认值分别是 16 KiB 和 1 MiB。上游地址使用主机名或 IP 和数字端口，IPv6 例如 `[::1]:9001`。
 
 ## 两个上游和两级限流
 
@@ -39,7 +39,7 @@ routes:
     rate_limit: {requests_per_second: 20, burst: 40, per_client: true}
 ```
 
-不改写请求路径及查询串。全局限流先于路由匹配，健康检查和未匹配请求也会消耗令牌。路由限流只作用于匹配的请求。两处省略限流块即关闭对应限制，配置时速率和突发容量必须为正的有限数。`per_client` 默认为 false，开启时按 TCP 对端 IP 分桶。SIGHUP 只动态更新日志设置，修改限流或其他静态项需要重启，失败保留旧快照。
+不改写请求路径及查询串。全局限流先于路由匹配，健康检查和未匹配请求也会消耗令牌。路由限流只作用于匹配的请求。两处省略限流块即关闭对应限制，配置时速率和突发容量必须为正的有限数。`per_client` 默认为 false，开启时按 TCP 对端 IP 分桶。SIGHUP 动态更新日志及两项端点池容量，修改限流或其他静态项需要重启，校验失败或静态项变化时整份候选不应用。
 
 [本地示例](../config/pulsegate.example.yaml)保留 /api/ 和 /proxy/，两者均不缓存响应。[容器示例](../config/pulsegate.docker.yaml)继续使用 /api/ 与 Compose 服务名。演示网关将外部 DNS 回退指向容器自身，接入外部域名前移除 Compose 中 gateway 的 `dns` 覆盖并重新创建容器。旧命令行代理迁入 YAML 后，路由指标从 `reverse_proxy` 变为 `config:/proxy/`，按旧路由名筛选的查询需同步调整。
 

@@ -1,5 +1,6 @@
 """Exercise the installed-style entry point using only loopback and the standard library."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import http.client
 import http.server
@@ -107,6 +108,115 @@ routes:
             self.assertTrue(select.select([proc.stderr], [], [], 3)[0], change)
             self.assertIn(expected, proc.stderr.readline())
         self.assertEqual(self.get("/healthz")[0], 200)
+
+    def test_reload_applies_pool_capacity_to_active_and_lazy_pools(self):
+        entered = {name: threading.Event() for name in ("a", "b", "c", "d")}
+        release = {name: threading.Event() for name in entered}
+
+        class HeldResponse(EchoPath):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                if self.path == "/healthz":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                name = self.path.rsplit("/", 1)[-1]
+                if name in entered:
+                    entered[name].set()
+                    if not release[name].wait(8):
+                        self.send_error(500)
+                        return
+                super().do_GET()
+
+        port = self.start_upstream(HeldResponse)
+
+        def settings(maximum, idle, lazy_max=1):
+            return f"""upstreams:
+  - name: demo
+    endpoints: ["127.0.0.1:{port}"]
+    response_timeout_ms: 10000
+    max_connections_per_endpoint: {maximum}
+    max_idle_connections_per_endpoint: {idle}
+  - name: active
+    endpoints: ["127.0.0.1:{port}"]
+    response_timeout_ms: 10000
+    max_connections_per_endpoint: {lazy_max}
+    max_idle_connections_per_endpoint: {lazy_max}
+  - name: lazy
+    endpoints: ["127.0.0.1:{port}"]
+    response_timeout_ms: 10000
+    max_connections_per_endpoint: {lazy_max}
+    max_idle_connections_per_endpoint: {lazy_max}
+routes:
+  - {{path_prefix: /proxy/, upstream: demo}}
+  - {{path_prefix: /active/, upstream: active}}
+  - {{path_prefix: /lazy/, upstream: lazy}}
+logging: {{level: critical}}
+"""
+
+        proc = self.serve(settings(1, 1), stderr=subprocess.PIPE)
+        server = self.config.read_text().splitlines()[0]
+
+        def reload(maximum, idle, lazy_max=1, expected=b"configuration snapshot reloaded"):
+            self.config.write_text(server + "\n" + settings(maximum, idle, lazy_max))
+            proc.send_signal(signal.SIGHUP)
+            self.assertTrue(select.select([proc.stderr], [], [], 3)[0])
+            self.assertIn(expected, proc.stderr.readline())
+
+        def wait_for_waiter():
+            deadline = time.monotonic() + 0.8
+            while time.monotonic() < deadline:
+                if b"pulsegate_upstream_pool_waiters 1\n" in self.get("/metrics")[1]:
+                    return
+                time.sleep(0.005)
+            self.fail("second lease never entered the pool wait queue")
+
+        def held_request(path):
+            with closing(http.client.HTTPConnection("127.0.0.1", self.port,
+                                                    timeout=8)) as client:
+                client.request("GET", path, headers={"Connection": "close"})
+                response = client.getresponse()
+                return response.status, response.read()
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            try:
+                # Initialise two pools before reload and hold their only leases.
+                d = executor.submit(held_request, "/active/d")
+                self.assertTrue(entered["d"].wait(2))
+                a = executor.submit(held_request, "/proxy/a")
+                self.assertTrue(entered["a"].wait(2))
+                b = executor.submit(held_request, "/proxy/b")
+                wait_for_waiter()
+                reload(2, 2, 2)
+                # The old lease is still active; increasing capacity wakes B.
+                self.assertTrue(entered["b"].wait(2))
+                self.assertFalse(a.done())
+                self.assertFalse(d.done())
+                self.assertEqual(self.get("/active/free"), (200, b"/active/free"))
+                release["d"].set()
+                self.assertEqual(d.result(timeout=2), (200, b"/active/d"))
+                reload(1, 1, 2)
+                # Both old leases remain valid. After A is returned, B still
+                # consumes the only new slot, so another request is rejected.
+                release["a"].set()
+                self.assertEqual(a.result(timeout=2), (200, b"/proxy/a"))
+                self.assertEqual(self.get("/proxy/free")[0], 503)
+                release["b"].set()
+                self.assertEqual(b.result(timeout=2), (200, b"/proxy/b"))
+                self.assertEqual(self.get("/proxy/free"), (200, b"/proxy/free"))
+                # A rejected candidate leaves the running limits unchanged.
+                reload(1, 2, 2, b"max_idle_connections_per_endpoint")
+                # The lazy endpoint has never acquired a lease before reload.
+                c = executor.submit(held_request, "/lazy/c")
+                self.assertTrue(entered["c"].wait(2))
+                self.assertEqual(self.get("/lazy/free"), (200, b"/lazy/free"))
+                release["c"].set()
+                self.assertEqual(c.result(timeout=2), (200, b"/lazy/c"))
+            finally:
+                for event in release.values():
+                    event.set()
 
     def test_migration_errors(self):
         self.config.write_text("server: {output_low_water_bytes: 42}\n")

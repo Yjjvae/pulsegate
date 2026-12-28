@@ -1,5 +1,6 @@
 #include "pulsegate/http/upstream_pool.h"
 
+#include <exception>
 #include <stdexcept>
 #include <utility>
 
@@ -88,7 +89,8 @@ void UpstreamPoolPolicy::releaseReusable(UpstreamLease lease) {
     auto connection = std::move(lease.connection_);
     ++connection->reuse_count;
     connection->last_used_at = std::chrono::steady_clock::now();
-    if (reusable(*connection) && idle_.size() < limits_.max_idle_connections) {
+    if (reusable(*connection) && busy_ < limits_.max_connections &&
+        idle_.size() < std::min(limits_.max_idle_connections, limits_.max_connections - busy_)) {
         idle_.push_back(std::move(connection));
     }
 }
@@ -97,6 +99,19 @@ void UpstreamPoolPolicy::discard(UpstreamLease lease, DiscardReason) {
     if (!lease.valid()) return;
     --busy_;
     lease.connection_->open = false;
+}
+
+void UpstreamPoolPolicy::updateCapacity(std::size_t connections, std::size_t idle_connections) {
+    if (connections == 0 || idle_connections == 0 || idle_connections > connections)
+        throw std::invalid_argument("upstream pool capacity is invalid");
+    limits_.max_connections = connections;
+    limits_.max_idle_connections = idle_connections;
+    // Do not interrupt leases that were granted before shrinking. Only idle
+    // connections are removed; retain the most recently returned ones.
+    const auto available = busy_ < connections ? connections - busy_ : 0;
+    const auto retain = std::min(idle_connections, available);
+    if (idle_.size() > retain)
+        idle_.erase(idle_.begin(), idle_.end() - static_cast<std::ptrdiff_t>(retain));
 }
 
 void UpstreamPoolPolicy::pruneIdle() {
@@ -152,13 +167,46 @@ void UpstreamPool::returnLease(UpstreamLease lease, std::optional<DiscardReason>
         } else {
             self->policy_.releaseReusable(std::move(lease));
         }
-        if (self->stopping_ || self->waiters_.empty()) return;
-        auto next = self->policy_.acquire();
-        if (!next.valid()) return;
-        self->attachTransport(next);
-        next.attachOwner(self);
-        self->completeWaiter(self->waiters_.front(), {}, std::move(next));
+        self->serviceWaiters();
     });
+}
+
+void UpstreamPool::updateCapacity(std::size_t connections, std::size_t idle_connections,
+                                  std::function<void()> applied) {
+    if (connections == 0 || idle_connections == 0 || idle_connections > connections)
+        throw std::invalid_argument("upstream pool capacity is invalid");
+    const auto self = shared_from_this();
+    net::asio::post(strand_,
+                    [self, connections, idle_connections, applied = std::move(applied)]() mutable {
+                        try {
+                            self->policy_.updateCapacity(connections, idle_connections);
+                            self->limits_.max_connections = connections;
+                            self->limits_.max_idle_connections = idle_connections;
+                            self->serviceWaiters();
+                            if (applied) applied();
+                        } catch (...) {
+                            // A resource failure after applying the pair cannot be rolled
+                            // back safely across pools. Do not continue partially applied.
+                            std::terminate();
+                        }
+                    });
+}
+
+void UpstreamPool::serviceWaiters() {
+    while (!stopping_ && !waiters_.empty()) {
+        const auto waiter = waiters_.front();
+        // The timer callback may already be ready but not executed yet.
+        // Expired acquisitions must not be revived when limits increase.
+        if (waiter->timer->expiry() <= std::chrono::steady_clock::now()) {
+            completeWaiter(waiter, net::asio::error::timed_out, {});
+            continue;
+        }
+        auto next = policy_.acquire();
+        if (!next.valid()) return;
+        attachTransport(next);
+        next.attachOwner(shared_from_this());
+        completeWaiter(waiter, {}, std::move(next));
+    }
 }
 
 void UpstreamPool::enqueue(std::shared_ptr<Waiter> waiter,

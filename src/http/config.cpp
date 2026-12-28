@@ -241,9 +241,15 @@ Config ConfigLoader::loadFromFile(const std::filesystem::path& path) const {
                     errors.push_back(
                         {prefix + ".pool_shards",
                          "obsolete setting, remove this field (one pool per endpoint)"});
-                parsed.proxy_limits.pool_limits.max_idle_connections =
-                    std::min(parsed.proxy_limits.pool_limits.max_idle_connections,
-                             parsed.proxy_limits.pool_limits.max_connections);
+                auto& pool = parsed.proxy_limits.pool_limits;
+                if (upstream["max_idle_connections_per_endpoint"]) {
+                    readScalar(upstream, "max_idle_connections_per_endpoint",
+                               prefix + ".max_idle_connections_per_endpoint",
+                               pool.max_idle_connections, errors);
+                } else {
+                    pool.max_idle_connections =
+                        std::min(pool.max_idle_connections, pool.max_connections);
+                }
                 const auto endpoints = upstream["endpoints"];
                 if (!endpoints || !endpoints.IsSequence()) {
                     errors.push_back({prefix + ".endpoints", "must be a sequence"});
@@ -372,8 +378,12 @@ std::vector<ConfigError> ConfigLoader::validate(const Config& config) const {
         if (upstream.proxy_limits.public_authority &&
             !canonicalPublicAuthority(*upstream.proxy_limits.public_authority))
             errors.push_back({prefix + ".public_authority", "invalid HTTP authority"});
-        positive(prefix + ".max_connections_per_endpoint",
-                 upstream.proxy_limits.pool_limits.max_connections);
+        const auto& pool = upstream.proxy_limits.pool_limits;
+        positive(prefix + ".max_connections_per_endpoint", pool.max_connections);
+        positive(prefix + ".max_idle_connections_per_endpoint", pool.max_idle_connections);
+        if (pool.max_idle_connections > pool.max_connections)
+            errors.push_back({prefix + ".max_idle_connections_per_endpoint",
+                              "must not exceed max_connections_per_endpoint"});
         if (upstream.proxy_limits.connect_timeout.count() <= 0)
             errors.push_back({prefix + ".connect_timeout_ms", "must be positive"});
         if (upstream.proxy_limits.response_timeout.count() <= 0)
@@ -446,9 +456,10 @@ ConfigManager::~ConfigManager() {
     worker_.join();
 }
 
-void ConfigManager::requestReload(ReloadHandler handler) {
+void ConfigManager::requestReload(ReloadHandler handler, ApplyPoolLimits apply_pool_limits) {
     const auto self = shared_from_this();
-    net::asio::post(strand_, [self, handler = std::move(handler)]() mutable {
+    net::asio::post(strand_, [self, handler = std::move(handler),
+                              apply_pool_limits = std::move(apply_pool_limits)]() mutable {
         if (self->reload_in_progress_) {
             if (handler) {
                 handler({.published = false,
@@ -458,7 +469,9 @@ void ConfigManager::requestReload(ReloadHandler handler) {
             return;
         }
         self->reload_in_progress_ = true;
-        net::asio::post(self->worker_, [self, handler = std::move(handler)]() mutable {
+        net::asio::post(self->worker_, [self, handler = std::move(handler),
+                                        apply_pool_limits =
+                                            std::move(apply_pool_limits)]() mutable {
             ConfigReloadResult result;
             std::shared_ptr<const ConfigSnapshot> next;
             try {
@@ -472,16 +485,56 @@ void ConfigManager::requestReload(ReloadHandler handler) {
                 result.errors.push_back({"config", error.what()});
             }
             net::asio::post(self->strand_, [self, handler = std::move(handler),
+                                            apply_pool_limits = std::move(apply_pool_limits),
                                             result = std::move(result),
                                             next = std::move(next)]() mutable {
-                self->reload_in_progress_ = false;
+                const auto before = self->snapshot();
                 if (next) {
-                    result.restart_required = staticChanges(self->snapshot()->value, next->value);
+                    result.restart_required = staticChanges(before->value, next->value);
                     if (result.restart_required.empty()) {
-                        self->snapshot_.store(std::move(next), std::memory_order_release);
-                        result.published = true;
+                        std::vector<std::string> pool_changes;
+                        for (std::size_t i = 0; i < before->value.upstreams.size(); ++i) {
+                            const auto& old_pool =
+                                before->value.upstreams[i].proxy_limits.pool_limits;
+                            const auto& new_pool =
+                                next->value.upstreams[i].proxy_limits.pool_limits;
+                            if (old_pool.max_connections != new_pool.max_connections ||
+                                old_pool.max_idle_connections != new_pool.max_idle_connections)
+                                pool_changes.push_back("upstreams[" + std::to_string(i) + "]");
+                        }
+                        if (pool_changes.empty()) {
+                            self->snapshot_.store(std::move(next), std::memory_order_release);
+                            result.published = true;
+                        } else if (!apply_pool_limits) {
+                            // A manager with no runtime applier cannot claim
+                            // that a pool change is dynamically effective.
+                            result.restart_required = std::move(pool_changes);
+                        } else {
+                            auto applied = [self, next, handler = std::move(handler)]() mutable {
+                                net::asio::post(
+                                    self->strand_,
+                                    [self, next, handler = std::move(handler)]() mutable {
+                                        self->snapshot_.store(std::move(next),
+                                                              std::memory_order_release);
+                                        self->reload_in_progress_ = false;
+                                        if (handler)
+                                            handler({.published = true,
+                                                     .errors = {},
+                                                     .restart_required = {}});
+                                    });
+                            };
+                            try {
+                                apply_pool_limits(before->value, next->value, std::move(applied));
+                            } catch (...) {
+                                // Submission can fail after some pools changed.
+                                // Fail-stop rather than claim atomic rollback.
+                                std::terminate();
+                            }
+                            return;
+                        }
                     }
                 }
+                self->reload_in_progress_ = false;
                 if (handler) handler(std::move(result));
             });
         });
@@ -543,9 +596,7 @@ std::vector<std::string> ConfigManager::staticChanges(const Config& before, cons
             left.proxy_limits.connect_timeout != right.proxy_limits.connect_timeout ||
             left.proxy_limits.response_timeout != right.proxy_limits.response_timeout ||
             left.proxy_limits.downstream_write_timeout !=
-                right.proxy_limits.downstream_write_timeout ||
-            left.proxy_limits.pool_limits.max_connections !=
-                right.proxy_limits.pool_limits.max_connections) {
+                right.proxy_limits.downstream_write_timeout) {
             return false;
         }
         return std::equal(left.endpoints.begin(), left.endpoints.end(), right.endpoints.begin(),
