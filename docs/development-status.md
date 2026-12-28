@@ -4,6 +4,8 @@
 
 ## 2026-12-28 状态更新
 
+[T3.2 固定长度响应](benchmarks/t32-content-length.md)经 [PR #81](https://github.com/Yjjvae/pulsegate/pull/81) 合入 `7092d579`。在 4 vCPU、100 活跃客户端的同机对照中，4 KiB 正确吞吐 +8.34%，达到独立小响应目标；1 MiB 网关 CPU 秒/GiB −3.975%，未达到预设的 −5%。三档普通负载吞吐均在 4/4 对中提高，34 个正式窗口共 4,862,400 次完整正确响应。限定采用，不包含 T3.1 候选，也不是生产容量结论。
+
 [T3.1 分段写入响应块](benchmarks/t31-scatter-gather.md)完成同机 A/B：[候选 #79](https://github.com/Yjjvae/pulsegate/pull/79) 的 1 MiB 网关 CPU 秒/GiB +0.21%，仅 2/4 对改善，未达到至少降低 5% 且 3/4 对改善的采用条件。34 个正式窗口完整正确；保留负结果，不建议合入此候选。
 
 [P7.3 双节点 Redis 共享限流](benchmarks/p73-kubernetes-redis-quota.md)已限定通过：扩容、替换、兼容配置滚更及回退均未重置额度；隔离 Redis Service 时严格路由返回 503，恢复后继续使用未满一枚令牌的原桶。前段 19 次与同桶续测 13 次合计 32/32 符合预期，严格放行共 4 次。本轮不验证 Redis 高可用、持久化或吞吐。
