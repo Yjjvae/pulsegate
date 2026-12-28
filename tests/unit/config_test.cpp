@@ -70,6 +70,37 @@ logging:
   format: json
 )yaml";
 
+TEST(ConfigLoaderTest, PoolCapacityKeepsDefaultAndValidatesExplicitIdleLimit) {
+    ConfigLoader loader;
+    ConfigFile file{std::string(kValidConfig)};
+    EXPECT_EQ(
+        loader.loadFromFile(file.path()).upstreams[0].proxy_limits.pool_limits.max_idle_connections,
+        4U);
+    auto large = std::string(kValidConfig);
+    const auto capacity = large.find("max_connections_per_endpoint: 4");
+    large.replace(capacity, std::string("max_connections_per_endpoint: 4").size(),
+                  "max_connections_per_endpoint: 64");
+    file.write(large);
+    EXPECT_EQ(
+        loader.loadFromFile(file.path()).upstreams[0].proxy_limits.pool_limits.max_idle_connections,
+        8U);
+    for (const auto value :
+         {"1", "64", "0", "-1", "65", "1.5", "nope", "99999999999999999999999999"}) {
+        SCOPED_TRACE(value);
+        auto candidate = large;
+        candidate.insert(candidate.find("\nroutes:"),
+                         "\n    max_idle_connections_per_endpoint: " + std::string(value));
+        file.write(candidate);
+        if (std::string_view(value) == "1" || std::string_view(value) == "64") {
+            const auto loaded = loader.loadFromFile(file.path());
+            EXPECT_EQ(loaded.upstreams[0].proxy_limits.pool_limits.max_idle_connections,
+                      std::stoul(value));
+        } else {
+            EXPECT_THROW((void)loader.loadFromFile(file.path()), ConfigValidationError);
+        }
+    }
+}
+
 TEST(ConfigLoaderTest, RejectsUnsupportedSharedLimitAndReportsPolicyErrors) {
     ConfigFile file{R"yaml(
 upstreams:
@@ -226,6 +257,80 @@ TEST(ConfigLoaderTest, ReturnsAllMeaningfulValidationErrors) {
     EXPECT_NE(std::find(paths.begin(), paths.end(), "global_rate_limit.burst"), paths.end());
     EXPECT_NE(std::find(paths.begin(), paths.end(), "routes[0].upstream"), paths.end());
     EXPECT_NE(std::find(paths.begin(), paths.end(), "routes[0].path_prefix"), paths.end());
+}
+
+TEST(ConfigManagerTest, WaitsForRuntimePoolAcknowledgementBeforePublishing) {
+    ConfigFile file{std::string(kValidConfig)};
+    ConfigLoader loader;
+    auto initial = std::make_shared<const ConfigSnapshot>(
+        ConfigSnapshot{.value = loader.loadFromFile(file.path()),
+                       .source_path = file.path(),
+                       .loaded_at = std::chrono::system_clock::now()});
+    boost::asio::io_context context;
+    auto guard = boost::asio::make_work_guard(context);
+    auto manager = std::make_shared<ConfigManager>(context.get_executor(), file.path(), initial);
+    std::jthread runner([&context] { context.run(); });
+    auto changed = std::string(kValidConfig);
+    changed.replace(changed.find("max_connections_per_endpoint: 4"),
+                    std::string("max_connections_per_endpoint: 4").size(),
+                    "max_connections_per_endpoint: 12\n    max_idle_connections_per_endpoint: 10");
+    file.write(changed);
+    std::promise<ConfigReloadResult> result;
+    auto future = result.get_future();
+    std::promise<std::function<void()>> pending;
+    manager->requestReload(
+        [&](ConfigReloadResult value) { result.set_value(std::move(value)); },
+        [&](const Config& before, const Config& after, std::function<void()> done) {
+            EXPECT_EQ(before.upstreams[0].proxy_limits.pool_limits.max_connections, 4U);
+            EXPECT_EQ(after.upstreams[0].proxy_limits.pool_limits.max_connections, 12U);
+            EXPECT_EQ(after.upstreams[0].proxy_limits.pool_limits.max_idle_connections, 10U);
+            pending.set_value(std::move(done));
+        });
+    auto done = pending.get_future().get();
+    EXPECT_EQ(manager->snapshot(), initial);
+    EXPECT_EQ(future.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+    std::promise<ConfigReloadResult> concurrent;
+    manager->requestReload(
+        [&](ConfigReloadResult value) { concurrent.set_value(std::move(value)); });
+    EXPECT_FALSE(concurrent.get_future().get().published);
+    done();
+    EXPECT_TRUE(future.get().published);
+    EXPECT_EQ(manager->snapshot()->value.upstreams[0].proxy_limits.pool_limits.max_idle_connections,
+              10U);
+
+    changed.replace(changed.find("max_idle_connections_per_endpoint: 10"),
+                    std::string("max_idle_connections_per_endpoint: 10").size(),
+                    "max_idle_connections_per_endpoint: 13");
+    file.write(changed);
+    std::promise<ConfigReloadResult> invalid;
+    manager->requestReload([&](ConfigReloadResult value) { invalid.set_value(std::move(value)); },
+                           [](const Config&, const Config&, std::function<void()> applied) {
+                               ADD_FAILURE() << "invalid candidate reached runtime";
+                               applied();
+                           });
+    EXPECT_FALSE(invalid.get_future().get().published);
+    EXPECT_EQ(manager->snapshot()->value.upstreams[0].proxy_limits.pool_limits.max_idle_connections,
+              10U);
+    changed.replace(changed.find("max_idle_connections_per_endpoint: 13"),
+                    std::string("max_idle_connections_per_endpoint: 13").size(),
+                    "max_idle_connections_per_endpoint: 8");
+    changed.replace(changed.find("listen_port: 8080"), std::string("listen_port: 8080").size(),
+                    "listen_port: 8081");
+    file.write(changed);
+    std::promise<ConfigReloadResult> mixed;
+    manager->requestReload([&](ConfigReloadResult value) { mixed.set_value(std::move(value)); },
+                           [](const Config&, const Config&, std::function<void()> applied) {
+                               ADD_FAILURE() << "static candidate reached runtime";
+                               applied();
+                           });
+    const auto mixed_result = mixed.get_future().get();
+    EXPECT_FALSE(mixed_result.published);
+    EXPECT_EQ(mixed_result.restart_required, std::vector<std::string>{"server.listen_port"});
+    EXPECT_EQ(manager->snapshot()->value.upstreams[0].proxy_limits.pool_limits.max_idle_connections,
+              10U);
+    manager.reset();
+    guard.reset();
+    runner.join();
 }
 
 TEST(ConfigManagerTest, PublishesDynamicChangeButKeepsSnapshotOnStaticChange) {

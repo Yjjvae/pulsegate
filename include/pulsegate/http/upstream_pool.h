@@ -87,6 +87,7 @@ class UpstreamPoolPolicy {
     [[nodiscard]] UpstreamLease acquire();
     void releaseReusable(UpstreamLease lease);
     void discard(UpstreamLease lease, DiscardReason reason);
+    void updateCapacity(std::size_t connections, std::size_t idle_connections);
     void pruneIdle();
     [[nodiscard]] std::size_t idleCount() const noexcept;
     [[nodiscard]] std::size_t busyCount() const noexcept;
@@ -185,6 +186,9 @@ class UpstreamPool : public std::enable_shared_from_this<UpstreamPool> {
 
     void releaseReusable(UpstreamLease lease);
     void discard(UpstreamLease lease, DiscardReason reason);
+    // Apply both limits on the pool strand, then acknowledge.
+    void updateCapacity(std::size_t connections, std::size_t idle_connections,
+                        std::function<void()> applied);
     void stop();
 
    private:
@@ -200,6 +204,7 @@ class UpstreamPool : public std::enable_shared_from_this<UpstreamPool> {
     void enqueue(std::shared_ptr<Waiter> waiter, std::shared_ptr<Observability> observability);
     void completeWaiter(std::shared_ptr<Waiter> waiter, net::ErrorCode error, UpstreamLease lease);
     void returnLease(UpstreamLease lease, std::optional<DiscardReason> reason);
+    void serviceWaiters();
     void scheduleCleanup();
     void attachTransport(UpstreamLease& lease);
     // Pool policy and each transport own sibling strands, never nested.

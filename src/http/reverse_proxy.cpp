@@ -685,13 +685,39 @@ std::shared_ptr<UpstreamPool> ReverseProxy::State::poolFor(std::size_t index) {
     if (pools.empty()) pools.resize(upstreams.size());
     if (!pools[index]) {
         pools[index] =
-            std::make_shared<UpstreamPool>(base_executor, upstreams[index], limits.pool_limits);
+            std::make_shared<UpstreamPool>(base_executor, upstreams[index], pool_creation_limits);
     }
     return pools[index];
 }
 
 std::shared_ptr<HealthStateStore> ReverseProxy::health() const noexcept {
     return state_->health;
+}
+
+void ReverseProxy::updatePoolCapacity(std::size_t connections, std::size_t idle_connections,
+                                      std::function<void()> applied) const {
+    if (connections == 0 || idle_connections == 0 || idle_connections > connections)
+        throw std::invalid_argument("upstream pool capacity is invalid");
+    std::vector<std::shared_ptr<UpstreamPool>> existing;
+    {
+        std::scoped_lock lock(state_->pools_mutex);
+        state_->pool_creation_limits.max_connections = connections;
+        state_->pool_creation_limits.max_idle_connections = idle_connections;
+        for (const auto& pool : state_->pools)
+            if (pool) existing.push_back(pool);
+    }
+    // A lazily created pool now sees the new pair. Existing pools acknowledge
+    // only after application to their strand-owned policy.
+    if (existing.empty()) {
+        if (applied) applied();
+        return;
+    }
+    auto remaining = std::make_shared<std::atomic<std::size_t>>(existing.size());
+    for (const auto& pool : existing) {
+        pool->updateCapacity(connections, idle_connections, [remaining, applied] {
+            if (remaining->fetch_sub(1) == 1 && applied) applied();
+        });
+    }
 }
 
 void ReverseProxy::stop() const {
