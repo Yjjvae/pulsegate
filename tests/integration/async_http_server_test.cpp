@@ -912,8 +912,8 @@ TEST(AsyncHttpServerTest, ProxiesCompletePostBodyAndRoundRobinsUpstreams) {
     const auto second_response = exchange(
         gateway, {"GET /proxy/orders HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n"});
 
-    EXPECT_TRUE(first_response.ends_with("\r\n\r\n1\r\nA\r\n0\r\n\r\n"));
-    EXPECT_TRUE(second_response.ends_with("\r\n\r\n1\r\nB\r\n0\r\n\r\n"));
+    EXPECT_TRUE(first_response.ends_with("\r\n\r\nA"));
+    EXPECT_TRUE(second_response.ends_with("\r\n\r\nB"));
     EXPECT_TRUE(waitUntil([&first] { return first.received(); }));
     EXPECT_TRUE(waitUntil([&second] { return second.received(); }));
     EXPECT_TRUE(first.request().ends_with("\r\n\r\nhello world"));
@@ -924,7 +924,16 @@ TEST(AsyncHttpServerTest, ProxiesCompletePostBodyAndRoundRobinsUpstreams) {
 // accept when a broken proxy fails to send the expected number of requests.
 class ClosingUpstream {
    public:
-    enum class Mode { Complete, Drop, Truncate, BeforeTimeout, AfterTimeout, HoldBody, LargeBody };
+    enum class Mode {
+        Complete,
+        Drop,
+        Truncate,
+        BeforeTimeout,
+        AfterTimeout,
+        HoldBody,
+        LargeBody,
+        Surplus
+    };
     explicit ClosingUpstream(Mode mode = Mode::Complete) {
         asio::co_spawn(context_, serve(mode), asio::detached);
         worker_ = std::jthread([this] { context_.run(); });
@@ -944,6 +953,7 @@ class ClosingUpstream {
     }
 
     std::atomic_size_t connections{0};
+    std::atomic_bool reused_surplus_socket{false};
 
    private:
     asio::awaitable<void> serve(Mode mode) {
@@ -952,6 +962,20 @@ class ClosingUpstream {
             std::string request;
             co_await asio::async_read_until(socket, asio::dynamic_buffer(request), "\r\n\r\n",
                                             asio::use_awaitable);
+            if (mode == Mode::Surplus && connections.load() == 0) {
+                ++connections;
+                constexpr std::string_view wire =
+                    "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nAextra";
+                co_await asio::async_write(socket, asio::buffer(wire), asio::use_awaitable);
+                // Keep it open until the gateway retires it; do not use peer-close
+                // to make a potentially dirty lease look like a clean reconnect.
+                std::array<char, 1> byte;
+                boost::system::error_code ec;
+                reused_surplus_socket =
+                    (co_await socket.async_read_some(
+                        asio::buffer(byte), asio::redirect_error(asio::use_awaitable, ec))) != 0;
+                continue;
+            }
             if (mode == Mode::LargeBody && connections.load() == 0) {
                 ++connections;
                 const std::string large = "HTTP/1.1 200 OK\r\nContent-Length: 8388608\r\n\r\n" +
@@ -990,6 +1014,139 @@ class ClosingUpstream {
 constexpr std::string_view kPoolRequest =
     "GET /proxy/item HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n";
 
+// Read through the peer's EOF (the request asks to close), not just through
+// the advertised message length: even one extra byte must fail wire equality.
+std::string fullProxyWire(ProxyRunningServer& gateway) {
+    asio::io_context io;
+    tcp::socket client(io);
+    client.connect(gateway.endpoint());
+    asio::write(client, asio::buffer(kPoolRequest));
+    std::string wire;
+    boost::system::error_code ec;
+    asio::read(client, asio::dynamic_buffer(wire), ec);
+    EXPECT_EQ(ec, asio::error::eof);
+    return wire;
+}
+
+TEST(AsyncHttpServerTest, CanonicalFixedLengthAndConnectionNominatedFallback) {
+    for (bool nominated : {false, true}) {
+        for (const std::string body : {"", "ab"}) {
+            SCOPED_TRACE(body.size());
+            SCOPED_TRACE(nominated);
+            std::string head = "HTTP/1.1 200 OK\r\nConnection: X-Hop\r\nX-Hop: drop\r\n";
+            if (nominated) head += "Connection: cOnTeNt-LeNgTh\r\n";
+            head += "Content-Length: 00" + std::to_string(body.size()) + "\r\n\r\n";
+            MockUpstream upstream({head + body});
+            ProxyRunningServer gateway(
+                {{.host = "127.0.0.1", .service = std::to_string(upstream.endpoint().port())}});
+            const auto response = fullProxyWire(gateway);
+            const auto end = response.find("\r\n\r\n");
+            ASSERT_NE(end, std::string::npos);
+            EXPECT_TRUE(response.starts_with("HTTP/1.1 200 "));
+            EXPECT_EQ(response.find("x-hop:"), std::string::npos);
+            EXPECT_EQ(response.find("content-length:"), std::string::npos);
+            if (nominated) {
+                EXPECT_EQ(response.find("Content-Length:"), std::string::npos);
+                EXPECT_LT(response.find("Transfer-Encoding: chunked\r\n"), end);
+                EXPECT_EQ(response.substr(end + 4),
+                          body.empty() ? "0\r\n\r\n" : "2\r\nab\r\n0\r\n\r\n");
+            } else {
+                const auto pos = response.find("Content-Length: ");
+                ASSERT_LT(pos, end);
+                EXPECT_EQ(response.find("Content-Length: ", pos + 1), std::string::npos);
+                EXPECT_LT(response.find("Content-Length: " + std::to_string(body.size()) + "\r\n"),
+                          end);
+                EXPECT_EQ(response.find("Transfer-Encoding:"), std::string::npos);
+                EXPECT_EQ(response.substr(end + 4), body);
+            }
+        }
+    }
+}
+
+TEST(AsyncHttpServerTest, FixedLengthKeepAliveStartsNextResponseAtStatusLine) {
+    MockUpstream empty({"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"});
+    MockUpstream next({"HTTP/1.1 201 Created\r\nContent-Length: 3\r\n\r\nend"});
+    ProxyRunningServer gateway(
+        {{.host = "127.0.0.1", .service = std::to_string(empty.endpoint().port())},
+         {.host = "127.0.0.1", .service = std::to_string(next.endpoint().port())}});
+    asio::io_context io;
+    tcp::socket client(io);
+    client.connect(gateway.endpoint());
+    ResponseReader reader(client);  // Retain any unexpected read-ahead between responses.
+    constexpr std::string_view first_request =
+        "GET /proxy/item HTTP/1.1\r\nHost: demo\r\nConnection: keep-alive\r\n\r\n";
+    asio::write(client, asio::buffer(first_request));
+    const auto first = reader.readResponse();
+    ASSERT_TRUE(first.starts_with("HTTP/1.1 200 OK\r\n"));
+    ASSERT_NE(first.find("Content-Length: 0\r\n"), std::string::npos);
+    ASSERT_NE(first.find("Connection: keep-alive\r\n"), std::string::npos);
+    ASSERT_TRUE(first.ends_with("\r\n\r\n"));
+    asio::write(client, asio::buffer(kPoolRequest));
+    const auto second = reader.readResponse();
+    EXPECT_TRUE(second.starts_with("HTTP/1.1 201 Created\r\n"));
+    EXPECT_NE(second.find("Content-Length: 3\r\n"), std::string::npos);
+    EXPECT_TRUE(second.ends_with("\r\n\r\nend"));
+    EXPECT_EQ(waitForClose(client), asio::error::eof);
+}
+
+TEST(AsyncHttpServerTest, SpecialStatusUsesExistingFraming) {
+    for (const auto status : {"205 Reset Content", "700 Unrecognized"}) {
+        SCOPED_TRACE(status);
+        MockUpstream upstream(
+            {std::string("HTTP/1.1 ") + status + "\r\nContent-Length: 0\r\n\r\n"});
+        ProxyRunningServer gateway(
+            {{.host = "127.0.0.1", .service = std::to_string(upstream.endpoint().port())}});
+        const auto wire = fullProxyWire(gateway);
+        EXPECT_TRUE(wire.starts_with(std::string("HTTP/1.1 ") + status + "\r\n"));
+        EXPECT_NE(wire.find("Transfer-Encoding: chunked\r\n"), std::string::npos);
+        EXPECT_EQ(wire.find("Content-Length:"), std::string::npos);
+        EXPECT_TRUE(wire.ends_with("\r\n\r\n0\r\n\r\n"));
+    }
+}
+
+TEST(AsyncHttpServerTest, RejectsInvalidFixedFramingBeforeCommitting) {
+    for (const auto fields : {"Content-Length: 2\r\nContent-Length: 2\r\n",
+                              "Content-Length: 2\r\nTransfer-Encoding: chunked\r\n",
+                              "Content-Length: 2x\r\n", "Content-Length: 1048577\r\n"}) {
+        SCOPED_TRACE(fields);
+        MockUpstream upstream({std::string("HTTP/1.1 200 OK\r\n") + fields + "\r\n"});
+        ProxyRunningServer gateway(
+            {{.host = "127.0.0.1", .service = std::to_string(upstream.endpoint().port())}});
+        const auto wire = fullProxyWire(gateway);
+        EXPECT_TRUE(wire.starts_with("HTTP/1.1 502 "));
+        EXPECT_EQ(wire.find("HTTP/1.1 200"), std::string::npos);
+        EXPECT_TRUE(wire.ends_with("\r\n\r\nbad gateway\n"));
+    }
+}
+
+TEST(AsyncHttpServerTest, TruncatedFixedBodyNeverPadsOrAppendsAnError) {
+    MockUpstream upstream({"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nab"}, 1,
+                          std::chrono::milliseconds(0), true);
+    ProxyRunningServer gateway(
+        {{.host = "127.0.0.1", .service = std::to_string(upstream.endpoint().port())}});
+    const auto wire = fullProxyWire(gateway);
+    const auto end = wire.find("\r\n\r\n");
+    ASSERT_NE(end, std::string::npos);
+    EXPECT_TRUE(wire.starts_with("HTTP/1.1 200 "));
+    EXPECT_LT(wire.find("Content-Length: 8\r\n"), end);
+    EXPECT_EQ(wire.substr(end + 4), "ab");
+    EXPECT_NE(gateway.firstLog().find("\"outcome\":\"truncated\""), std::string::npos);
+}
+
+TEST(AsyncHttpServerTest, DiscardsSurplusFixedBytesBeforeTheNextLease) {
+    ClosingUpstream upstream(ClosingUpstream::Mode::Surplus);
+    ProxyRunningServer gateway({upstream.endpoint()});
+    for (const auto expected : {"A", "OK"}) {
+        const auto wire = fullProxyWire(gateway);
+        const auto end = wire.find("\r\n\r\n");
+        ASSERT_NE(end, std::string::npos);
+        EXPECT_TRUE(wire.starts_with("HTTP/1.1 200 "));
+        EXPECT_EQ(wire.substr(end + 4), expected);
+    }
+    EXPECT_EQ(upstream.connections.load(), 2U);
+    EXPECT_FALSE(upstream.reused_surplus_socket.load());
+}
+
 TEST(AsyncHttpServerTest, FailoverReplaysGetOrHeadOnceAndSettlesBothEndpoints) {
     for (bool head : {false, true}) {
         ClosingUpstream a(ClosingUpstream::Mode::Drop);
@@ -1015,7 +1172,7 @@ TEST(AsyncHttpServerTest, FailoverReplaysGetOrHeadOnceAndSettlesBothEndpoints) {
         } else {
             const auto response = exchange(gateway, {kPoolRequest});
             EXPECT_TRUE(response.starts_with("HTTP/1.1 200 "));
-            EXPECT_TRUE(response.ends_with("2\r\nOK\r\n0\r\n\r\n"));
+            EXPECT_TRUE(response.ends_with("\r\n\r\nOK"));
         }
         // The client can drain the final frame before per-attempt metrics are published.
         EXPECT_NE(gateway.firstLog().find(b.endpoint().service + "\""), std::string::npos);
@@ -1145,7 +1302,7 @@ TEST(AsyncHttpServerTest, FailoverBudgetIncludesWaitingForBusyBackupPool) {
 TEST(AsyncHttpServerTest, NoBodyResponsesDoNotEmitChunkFraming) {
     for (const auto code : {204, 304}) {
         MockUpstream upstream({"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 " + std::to_string(code) +
-                               " Empty\r\nConnection: close\r\n\r\n"});
+                               " Empty\r\nContent-Length: 7\r\nConnection: close\r\n\r\n"});
         ProxyRunningServer gateway(
             {{.host = "127.0.0.1", .service = std::to_string(upstream.endpoint().port())}});
         asio::io_context io;
@@ -1156,6 +1313,11 @@ TEST(AsyncHttpServerTest, NoBodyResponsesDoNotEmitChunkFraming) {
         const auto end = asio::read_until(client, asio::dynamic_buffer(bytes), "\r\n\r\n");
         EXPECT_TRUE(bytes.starts_with("HTTP/1.1 " + std::to_string(code)));
         EXPECT_EQ(bytes.find("Transfer-Encoding:"), std::string::npos);
+        if (code == 304) {
+            EXPECT_LT(bytes.find("Content-Length: 7\r\n"), end);
+        } else {
+            EXPECT_EQ(bytes.find("Content-Length:"), std::string::npos);
+        }
         EXPECT_EQ(bytes.size(), end);
         EXPECT_EQ(waitForClose(client), asio::error::eof);
     }
@@ -1274,27 +1436,34 @@ TEST(AsyncHttpServerTest, DefaultReadWindowPreservesPayloadFramingAndFrameBound)
         ASSERT_TRUE(response.starts_with("HTTP/1.1 200 OK"));
         const auto header_end = response.find("\r\n\r\n");
         ASSERT_NE(header_end, std::string::npos);
-        ASSERT_LT(response.find("Transfer-Encoding: chunked\r\n"), header_end);
-        std::string decoded;
-        auto offset = header_end + 4;
-        for (;;) {
-            const auto end = response.find("\r\n", offset);
-            ASSERT_NE(end, std::string::npos);
-            std::size_t length = 0;
-            const auto parsed =
-                std::from_chars(response.data() + offset, response.data() + end, length, 16);
-            ASSERT_EQ(parsed.ec, std::errc{});
-            ASSERT_EQ(parsed.ptr, response.data() + end);
-            ASSERT_LE(length, limits.read_chunk_bytes);
-            if (!length) break;
-            ASSERT_LE(end + 2 + length + 2, response.size());
-            decoded.append(response, end + 2, length);
-            offset = end + 2 + length;
-            ASSERT_EQ(response.substr(offset, 2), "\r\n");
-            offset += 2;
+        if (kind == 0) {
+            EXPECT_LT(response.find("Content-Length: " + std::to_string(body.size()) + "\r\n"),
+                      header_end);
+            EXPECT_EQ(response.find("Transfer-Encoding:"), std::string::npos);
+            EXPECT_EQ(response.substr(header_end + 4), body);
+        } else {
+            ASSERT_LT(response.find("Transfer-Encoding: chunked\r\n"), header_end);
+            std::string decoded;
+            auto offset = header_end + 4;
+            for (;;) {
+                const auto end = response.find("\r\n", offset);
+                ASSERT_NE(end, std::string::npos);
+                std::size_t length = 0;
+                const auto parsed =
+                    std::from_chars(response.data() + offset, response.data() + end, length, 16);
+                ASSERT_EQ(parsed.ec, std::errc{});
+                ASSERT_EQ(parsed.ptr, response.data() + end);
+                ASSERT_LE(length, limits.read_chunk_bytes);
+                if (!length) break;
+                ASSERT_LE(end + 2 + length + 2, response.size());
+                decoded.append(response, end + 2, length);
+                offset = end + 2 + length;
+                ASSERT_EQ(response.substr(offset, 2), "\r\n");
+                offset += 2;
+            }
+            EXPECT_EQ(response.substr(offset), "0\r\n\r\n");
+            EXPECT_EQ(decoded, body);
         }
-        EXPECT_EQ(response.substr(offset), "0\r\n\r\n");
-        EXPECT_EQ(decoded, body);
         ASSERT_TRUE(waitUntil([&] {
             return gateway.metrics().find("pulsegate_proxy_body_frame_bytes 0\n") !=
                    std::string::npos;
@@ -1305,7 +1474,7 @@ TEST(AsyncHttpServerTest, DefaultReadWindowPreservesPayloadFramingAndFrameBound)
         ASSERT_NE(pos, std::string::npos);
         const auto peak = std::stoul(metrics.substr(pos + key.size()));
         EXPECT_GT(peak, 0U);
-        EXPECT_LE(peak, limits.read_chunk_bytes + 8);
+        EXPECT_LE(peak, limits.read_chunk_bytes + (kind == 0 ? 0 : 8));
     }
 }
 
@@ -1323,22 +1492,14 @@ TEST(AsyncHttpServerTest, DefaultReadWindowResetAfterBodyDiscardsLeaseAndDrainsF
     std::string response;
     const auto offset = asio::read_until(client, asio::dynamic_buffer(response), "\r\n\r\n");
     ASSERT_TRUE(response.starts_with("HTTP/1.1 200 OK"));
-    while (response.find("\r\n", offset) == std::string::npos)
-        asio::read(client, asio::dynamic_buffer(response), asio::transfer_at_least(1));
-    const auto end = response.find("\r\n", offset);
-    std::size_t length = 0;
-    const auto parsed =
-        std::from_chars(response.data() + offset, response.data() + end, length, 16);
-    ASSERT_EQ(parsed.ec, std::errc{});
-    ASSERT_EQ(parsed.ptr, response.data() + end);
-    ASSERT_GT(length, 0U);
-    ASSERT_LE(length, limits.read_chunk_bytes);
-    const auto required = end + 2 + length + 2;
+    EXPECT_LT(response.find("Content-Length: 8388608\r\n"), offset);
+    EXPECT_EQ(response.find("Transfer-Encoding:"), std::string::npos);
+    const auto required = offset + limits.read_chunk_bytes;
     if (response.size() < required)
         asio::read(client, asio::dynamic_buffer(response),
                    asio::transfer_exactly(required - response.size()));
-    ASSERT_EQ(response.substr(end + 2, length), std::string(length, 'x'));
-    ASSERT_EQ(response.substr(end + 2 + length, 2), "\r\n");
+    ASSERT_EQ(response.substr(offset, limits.read_chunk_bytes),
+              std::string(limits.read_chunk_bytes, 'x'));
     client.set_option(asio::socket_base::linger(true, 0));
     client.close();
     const auto log = gateway.firstLog();
@@ -1348,7 +1509,7 @@ TEST(AsyncHttpServerTest, DefaultReadWindowResetAfterBodyDiscardsLeaseAndDrainsF
     EXPECT_NE(gateway.metrics().find("pulsegate_proxy_body_frame_bytes 0\n"), std::string::npos);
     const auto next = exchange(gateway, {kPoolRequest});
     EXPECT_TRUE(next.starts_with("HTTP/1.1 200"));
-    EXPECT_TRUE(next.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+    EXPECT_TRUE(next.ends_with("\r\n\r\nOK"));
     EXPECT_EQ(upstream.connections.load(), 2U);
 }
 
@@ -1364,7 +1525,7 @@ TEST(AsyncHttpServerTest, Complete503PreservesStatusAndSeparatesCircuitPolicy) {
         gateway.startSecondWorker();
         const auto response = exchange(gateway, {kPoolRequest});
         EXPECT_TRUE(response.starts_with("HTTP/1.1 503 "));
-        EXPECT_TRUE(response.ends_with("\r\n2\r\nNO\r\n0\r\n\r\n"));
+        EXPECT_TRUE(response.ends_with("\r\n\r\nNO"));
         const auto log = gateway.firstLog();
         EXPECT_NE(log.find("\"status\":503"), std::string::npos) << log;
         EXPECT_NE(log.find("\"outcome\":\"complete\""), std::string::npos);
@@ -1423,12 +1584,15 @@ TEST(AsyncHttpServerTest, StreamingFailuresKeepCommittedStatusAndCloseWithoutSec
 }
 
 TEST(AsyncHttpServerTest, CancelledFinalChunkDoesNotRewardOrPenalizeUpstream) {
-    ClosingUpstream upstream;
+    MockUpstream upstream(
+        {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+         "\r\n2\r\nOK\r\n0\r\n\r\n"});
     pulsegate::http::ProxyLimits limits;
     limits.circuit_breaker.failure_threshold = 1;
     limits.health_thresholds.unhealthy_threshold = 1;
-    ProxyRunningServer gateway({upstream.endpoint()}, std::nullopt, limits,
-                               WriteFault::CancelFinalChunk);
+    ProxyRunningServer gateway(
+        {{.host = "127.0.0.1", .service = std::to_string(upstream.endpoint().port())}},
+        std::nullopt, limits, WriteFault::CancelFinalChunk);
     gateway.startSecondWorker();
     asio::io_context io;
     tcp::socket client(io);
@@ -1500,7 +1664,7 @@ TEST(AsyncHttpServerTest, OpensFreshConnectionAfterEachExplicitClose) {
     for (int i = 0; i < 4; ++i) {
         const auto response = exchange(gateway, {kPoolRequest});
         EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
-        EXPECT_TRUE(response.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+        EXPECT_TRUE(response.ends_with("\r\n\r\nOK"));
     }
     EXPECT_EQ(upstream.connections.load(), 4U);
 }
@@ -1538,7 +1702,7 @@ TEST(AsyncHttpServerTest, TruncatedResponseFreesSlotForQueuedRequest) {
     EXPECT_EQ(waitForClose(first), asio::error::eof);
     const auto response = right.get();
     EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
-    EXPECT_TRUE(response.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+    EXPECT_TRUE(response.ends_with("\r\n\r\nOK"));
     EXPECT_EQ(upstream.connections.load(), 2U);
     const auto metrics = gateway.metrics();
     EXPECT_NE(metrics.find("pulsegate_upstream_pool_waiters 0\n"), std::string::npos);
@@ -1711,7 +1875,7 @@ TEST(AsyncHttpServerTest, RetiresStaleIdleSocketsBeforeSubmittingPost) {
             ResponseReader reader(socket);
             const auto response = reader.readResponse();
             EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
-            EXPECT_TRUE(response.ends_with("2\r\nOK\r\n0\r\n\r\n"));
+            EXPECT_TRUE(response.ends_with("\r\n\r\nOK"));
         }
         ASSERT_TRUE(waitUntil([&] {
             return gateway.metrics().find("pulsegate_proxy_duration_seconds_count 3\n") !=
@@ -1724,7 +1888,7 @@ TEST(AsyncHttpServerTest, RetiresStaleIdleSocketsBeforeSubmittingPost) {
                 gateway, {"POST /proxy/item HTTP/1.1\r\nHost: demo\r\nContent-Length: 1\r\n"
                           "Connection: close\r\n\r\nx"});
             EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
-            EXPECT_TRUE(response.ends_with("2\r\nOK\r\n0\r\n\r\n"));
+            EXPECT_TRUE(response.ends_with("\r\n\r\nOK"));
         }
         ASSERT_TRUE(waitUntil([&] {
             return gateway.metrics().find("pulsegate_proxy_duration_seconds_count 6\n") !=
@@ -1758,7 +1922,7 @@ TEST(AsyncHttpServerTest, ReusesAnEligibleUpstreamConnectionAcrossTransactions) 
     for (int i = 0; i < 4; ++i) {
         const auto response = exchange(gateway, {kPoolRequest});
         EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
-        EXPECT_TRUE(response.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+        EXPECT_TRUE(response.ends_with("\r\n\r\nOK"));
     }
     EXPECT_TRUE(waitUntil([&upstream] { return upstream.received(); }));
     EXPECT_EQ(upstream.connectionCount(), 1U);
@@ -1823,7 +1987,7 @@ TEST(AsyncHttpServerTest, LateCancellationOfCompletedSessionCannotCloseReusedTra
     EXPECT_EQ(first_ready, std::future_status::ready);
     if (first_ready == std::future_status::ready) {
         EXPECT_NO_THROW(EXPECT_TRUE(first_result.get().already_written));
-        EXPECT_TRUE(first_frames.ends_with("2\r\nOK\r\n0\r\n\r\n"));
+        EXPECT_TRUE(first_frames.ends_with("\r\n\r\nOK"));
         EXPECT_TRUE(completed);
         if (completed) {
             // Keep the old transaction alive even after its lease was
@@ -1841,7 +2005,7 @@ TEST(AsyncHttpServerTest, LateCancellationOfCompletedSessionCannotCloseReusedTra
             EXPECT_EQ(second_ready, std::future_status::ready);
             if (second_ready == std::future_status::ready) {
                 EXPECT_NO_THROW(EXPECT_TRUE(second_result.get().already_written));
-                EXPECT_TRUE(second_frames.ends_with("2\r\nOK\r\n0\r\n\r\n"));
+                EXPECT_TRUE(second_frames.ends_with("\r\n\r\nOK"));
             }
         }
     }
@@ -1870,7 +2034,7 @@ TEST(AsyncHttpServerTest, RateLimitRejectsBeforeASecondProxyRequestReachesUpstre
     const auto rejected = exchange(
         gateway, {"GET /proxy/second HTTP/1.1\r\nHost: demo\r\nConnection: close\r\n\r\n"});
 
-    EXPECT_TRUE(first.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+    EXPECT_TRUE(first.ends_with("\r\n\r\nOK"));
     EXPECT_NE(rejected.find("HTTP/1.1 429 Too Many Requests\r\n"), std::string::npos);
     EXPECT_NE(rejected.find("retry-after: 1\r\n"), std::string::npos);
     EXPECT_TRUE(waitUntil([&upstream] { return upstream.received(); }));
@@ -1890,7 +2054,7 @@ TEST(AsyncHttpServerTest, IdenticalGetsReachUpstreamWithoutCacheHeaders) {
     for (int i = 0; i < 2; ++i) {
         const auto response = exchange(gateway, {kPoolRequest});
         EXPECT_TRUE(response.starts_with("HTTP/1.1 200 OK\r\n"));
-        EXPECT_TRUE(response.ends_with("\r\n\r\n2\r\nOK\r\n0\r\n\r\n"));
+        EXPECT_TRUE(response.ends_with("\r\n\r\nOK"));
         EXPECT_EQ(response.find("x-cache:"), std::string::npos);
     }
     EXPECT_EQ(upstream.connections.load(), 2U);

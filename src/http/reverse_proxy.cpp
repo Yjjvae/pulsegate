@@ -94,7 +94,8 @@ std::string authority(const UpstreamEndpoint& upstream) {
 }
 
 std::string serializeStreamingHead(const HttpResponse& response, std::string_view request_id,
-                                   bool no_body, bool close) {
+                                   bool no_body, bool close,
+                                   std::optional<std::size_t> fixed_length) {
     std::string bytes;
     bytes.append("HTTP/1.1 ");
     bytes.append(std::to_string(response.status_code));
@@ -108,7 +109,9 @@ std::string serializeStreamingHead(const HttpResponse& response, std::string_vie
         bytes.append(header.value);
         bytes.append("\r\n");
     }
-    if (!no_body) {
+    if (fixed_length) {
+        bytes.append("Content-Length: ").append(std::to_string(*fixed_length)).append("\r\n");
+    } else if (!no_body) {
         bytes.append("Transfer-Encoding: chunked\r\n");
     } else if (response.status_code != 204) {
         // HEAD and 304 may carry the length of the corresponding representation.
@@ -536,6 +539,7 @@ net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& contex
                                                           bool close) {
     parser_.reset(head);
     bool no_body = head;
+    std::optional<std::size_t> fixed_length;
     state_ = ProxyState::ReadingResponseHeaders;
     bool write_started = false;
     int sent_status = 0;
@@ -562,12 +566,28 @@ net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& contex
             // Coalesce adjacent chunks from one read only. The frame owns all
             // payload bytes before the downstream write can suspend.
             if (parser_.headerComplete() && input_.readableBytes() != 0)
-                body.reserve(input_.readableBytes() + 2 * sizeof(std::size_t) + 4);
+                body.reserve(input_.readableBytes() +
+                             (fixed_length ? 0 : 2 * sizeof(std::size_t) + 4));
             auto parsed = parser_.next(input_, body);
             if (parsed == ResponseParseResult::HeadersReady) {
                 const auto& response = parser_.response();
                 no_body = head || response.status_code == 204 || response.status_code == 304;
-                auto header = serializeStreamingHead(response, context.request_id, no_body, close);
+                // The parser also accepts extension status codes and 205 using its
+                // usual framing rules. Leave those special cases on the existing path.
+                if (response.status_code >= 200 && response.status_code <= 599 &&
+                    response.status_code != 205)
+                    fixed_length = parser_.fixedBodyLength();
+                if (fixed_length) {
+                    // Do not forward a length explicitly nominated as hop-by-hop.
+                    for (const auto value : response.headers.values("connection")) {
+                        if (containsToken(value, "content-length")) {
+                            fixed_length.reset();
+                            break;
+                        }
+                    }
+                }
+                auto header = serializeStreamingHead(response, context.request_id, no_body, close,
+                                                     fixed_length);
                 write_started = true;
                 if (!co_await writeFrame(context, std::move(header)))
                     co_return finish(errorForStopReason());
@@ -580,7 +600,7 @@ net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& contex
                                      ? ProxyError::UpstreamBodyTooLarge
                                      : ProxyError::UpstreamProtocol);
             if (!body.empty()) {
-                auto frame = chunkFrame(std::move(body));
+                auto frame = fixed_length ? std::move(body) : chunkFrame(std::move(body));
                 auto* metrics = context.observability ? &context.observability->metrics() : nullptr;
                 if (metrics) metrics->addProxyBodyFrame(frame.size());
                 const auto accounted = runtime::makeScopeExit([metrics, size = frame.size()] {
@@ -590,7 +610,7 @@ net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& contex
                     co_return finish(errorForStopReason());
             }
             if (parsed == ResponseParseResult::Complete) {
-                if (!no_body && !co_await writeFrame(context, "0\r\n\r\n"))
+                if (!no_body && !fixed_length && !co_await writeFrame(context, "0\r\n\r\n"))
                     co_return finish(errorForStopReason());
                 co_return finish(ProxyError::None);
             }

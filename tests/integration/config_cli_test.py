@@ -330,6 +330,8 @@ routes:
         with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)) as client:
             client.request("GET", "/proxy/hold")
             response = client.getresponse()
+            self.assertEqual(response.getheader("Content-Length"), "100")
+            self.assertIsNone(response.getheader("Transfer-Encoding"))
             self.assertEqual(response.read(1), b"x")
             proc.send_signal(signal.SIGTERM)
             self.assertTrue(closed.wait(2))

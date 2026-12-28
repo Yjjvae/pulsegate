@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 
 #include "pulsegate/http/http_response.h"
 #include "pulsegate/net/buffer.h"
@@ -54,6 +55,9 @@ class HttpResponseParser {
     [[nodiscard]] bool headerComplete() const noexcept;
     [[nodiscard]] bool messageComplete() const noexcept;
     [[nodiscard]] bool reusable() const noexcept;
+    // Body framing, not representation metadata from a HEAD/304 response.
+    // Engaged (also for zero) only after validating a single fixed length.
+    [[nodiscard]] std::optional<std::size_t> fixedBodyLength() const noexcept;
     [[nodiscard]] bool chunked() const noexcept;
     [[nodiscard]] const HttpResponse& response() const noexcept;
     [[nodiscard]] ResponseParseState state() const noexcept;
@@ -70,7 +74,7 @@ class HttpResponseParser {
     ResponseParseState state_{ResponseParseState::StatusLine};
     HttpResponse response_;
     std::size_t decoded_bytes_{0};
-    std::size_t expected_body_bytes_{0};
+    std::optional<std::size_t> fixed_body_length_;
     std::size_t chunk_bytes_{0};
     std::size_t header_bytes_{0};
     std::size_t header_count_{0};
