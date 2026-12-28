@@ -53,7 +53,7 @@ ctest --preset debug --output-on-failure --no-tests=error
 | 默认 Compose | [pulsegate.docker.yaml](config/pulsegate.docker.yaml) | `upstream-a:9000` 和 `upstream-b:9000`，配置 `/api/` |
 | 双网关共享配额 | [pulsegate.redis.yaml](config/pulsegate.redis.yaml) | 一个业务上游和一个 Redis，分别验证 `/plain/`、`/strict/` 和 `/local/` |
 
-`SIGHUP` 只热更新日志设置。监听地址、路由、上游和限流配置修改后需要重启。收到 `SIGINT` 或 `SIGTERM` 后，网关停止接受新连接，等待在途请求完成，超过宽限期则取消剩余会话。
+`SIGHUP` 热更新日志设置与每端点连接池的总连接、空闲连接上限。监听地址、路由、上游其他设置和限流配置修改后需要重启。收到 `SIGINT` 或 `SIGTERM` 后，网关停止接受新连接，等待在途请求完成，超过宽限期则取消剩余会话。
 
 ## 进一步阅读
 
