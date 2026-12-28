@@ -2,6 +2,10 @@
 
 本页是当前开发交接与历史阶段验证证据索引。先看最新「状态更新」获取当前进度；后续「下一步」及「主线状态」为历史交接快照。当前执行与发布验收标准只维护在[现行 A/T 验收计划](acceptance-plan.md)，当前操作以[开发指南](development.md)为准。[故障复盘](incident-reviews.md)记录各阶段的故障现象和验证结果；后续代表性修复按阶段追加现象、最小复现、根因、取舍和验证证据，保留原始数据与当时结论的适用范围。
 
+## 2026-12-28 状态更新
+
+[T3.0 容量摸底](benchmarks/t3-capacity-profile.md)已取得 10,000 条低活跃连接的同 socket 复用证据；1000 活跃正式窗口仍为 LIMITED，证实 TCP 建连超时与熔断放大，未通过更高活跃档位。源码调查提出空闲保留上限和 nested strand 两轴线索，当前工作先对 strand 单变量验证，再独立验证 idle 上限；尚无新产品性能结论。详细故障追溯见[复盘](incident-reviews.md)。
+
 ## 2026-12-27 状态更新
 
 [v2.0.0](https://github.com/Yjjvae/pulsegate/releases/tag/v2.0.0) 已发布限定范围的源码版本（标签指向 `6cdf88a`）；随后 TCP_NODELAY 与 16 KiB 读取窗口经 [PR #70](https://github.com/Yjjvae/pulsegate/pull/70) 合入主线 `837c6f0`。[v2.0.0 技术复盘](release-v2.0.md)记录实际范围和未完成事项，[v2 后续路线](roadmap-v2.md)为设计提案。下文“下一步”和“主线状态”保留当时的历史交接快照，其中未发布、未合入和待执行表述不代表当前进度；正式验收仍以[现行 A/T 验收计划](acceptance-plan.md)为准。
