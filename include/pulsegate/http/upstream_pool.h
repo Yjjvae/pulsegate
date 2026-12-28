@@ -102,8 +102,8 @@ class UpstreamPoolPolicy {
 
 class UpstreamPool : public std::enable_shared_from_this<UpstreamPool> {
    public:
-    UpstreamPool(net::asio::any_io_executor executor, PoolLimits limits = {});
-    UpstreamPool(net::asio::any_io_executor executor, UpstreamEndpoint endpoint,
+    UpstreamPool(net::asio::io_context::executor_type executor, PoolLimits limits = {});
+    UpstreamPool(net::asio::io_context::executor_type executor, UpstreamEndpoint endpoint,
                  PoolLimits limits = {});
 
     template <typename CompletionToken>
@@ -202,6 +202,8 @@ class UpstreamPool : public std::enable_shared_from_this<UpstreamPool> {
     void returnLease(UpstreamLease lease, std::optional<DiscardReason> reason);
     void scheduleCleanup();
     void attachTransport(UpstreamLease& lease);
+    // Pool policy and each transport own sibling strands, never nested.
+    net::asio::io_context::executor_type base_executor_;
     net::asio::strand<net::asio::any_io_executor> strand_;
     UpstreamPoolPolicy policy_;
     PoolLimits limits_;

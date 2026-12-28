@@ -157,8 +157,9 @@ TEST(ReverseProxyTest, ConfiguredAuthorityKeepsEndpointHostAndRebuildsOneTrusted
 TEST(ReverseProxyTest, InvalidConfiguredAuthorityReturns400BeforeSelectingUpstream) {
     ProxyLimits limits;
     limits.public_authority = "PUBLIC.test:3000";
-    ReverseProxy proxy({UpstreamEndpoint{.host = "127.0.0.1", .service = "0"}}, limits);
     boost::asio::io_context io;
+    ReverseProxy proxy(io.get_executor(), {UpstreamEndpoint{.host = "127.0.0.1", .service = "0"}},
+                       limits);
     RequestContext request_context{.executor = io.get_executor(),
                                    .request_id = "authority-test",
                                    .peer = {},
@@ -206,27 +207,33 @@ TEST(ReverseProxyTest, MapsStructuredErrorsWithoutLeakingTransportDetails) {
 }
 
 TEST(ReverseProxyTest, RequiresAtLeastOneWellFormedUpstream) {
-    EXPECT_THROW((ReverseProxy({}, {})), std::invalid_argument);
-    EXPECT_THROW((ReverseProxy({UpstreamEndpoint{}}, {})), std::invalid_argument);
+    boost::asio::io_context io;
+    EXPECT_THROW((ReverseProxy(io.get_executor(), {}, {})), std::invalid_argument);
+    EXPECT_THROW((ReverseProxy(io.get_executor(), {UpstreamEndpoint{}}, {})),
+                 std::invalid_argument);
 }
 
 TEST(ReverseProxyTest, BuildsHealthSnapshotUsingConfiguredThresholds) {
+    boost::asio::io_context io;
     ProxyLimits limits;
     limits.health_thresholds = {.healthy_threshold = 1, .unhealthy_threshold = 1};
-    ReverseProxy proxy({UpstreamEndpoint{.host = "backend.local", .service = "8081"}}, limits);
+    ReverseProxy proxy(io.get_executor(),
+                       {UpstreamEndpoint{.host = "backend.local", .service = "8081"}}, limits);
     const auto health = proxy.health();
     health->recordFailure("backend.local:8081");
     EXPECT_FALSE(health->isHealthy("backend.local:8081"));
 
     limits.health_thresholds.healthy_threshold = 0;
     EXPECT_THROW(
-        (ReverseProxy({UpstreamEndpoint{.host = "backend.local", .service = "8081"}}, limits)),
+        (ReverseProxy(io.get_executor(),
+                      {UpstreamEndpoint{.host = "backend.local", .service = "8081"}}, limits)),
         std::invalid_argument);
 
     limits.health_thresholds = {};
     limits.max_in_flight_requests = 0;
     EXPECT_THROW(
-        (ReverseProxy({UpstreamEndpoint{.host = "backend.local", .service = "8081"}}, limits)),
+        (ReverseProxy(io.get_executor(),
+                      {UpstreamEndpoint{.host = "backend.local", .service = "8081"}}, limits)),
         std::invalid_argument);
 }
 

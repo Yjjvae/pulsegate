@@ -113,7 +113,8 @@ int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path
     std::vector<std::shared_ptr<pulsegate::http::HealthChecker>> health_checkers;
     std::unordered_map<std::string, pulsegate::http::ReverseProxy> proxies;
     for (const auto& upstream : loaded.upstreams) {
-        pulsegate::http::ReverseProxy proxy(upstream.endpoints, upstream.proxy_limits);
+        pulsegate::http::ReverseProxy proxy(runtime.context().get_executor(), upstream.endpoints,
+                                            upstream.proxy_limits);
         auto checker = std::make_shared<pulsegate::http::HealthChecker>(
             runtime.context().get_executor(), pulsegate::http::HealthCheckConfig{},
             upstream.endpoints, proxy.health());

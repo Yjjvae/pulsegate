@@ -105,7 +105,8 @@ struct ProxyResult {
 // One transaction, serialized by the downstream Session executor.
 class ProxySession : public std::enable_shared_from_this<ProxySession> {
    public:
-    ProxySession(net::asio::any_io_executor executor, UpstreamEndpoint upstream,
+    ProxySession(net::asio::any_io_executor executor,
+                 net::asio::io_context::executor_type base_executor, UpstreamEndpoint upstream,
                  ProxyLimits limits = {}, UpstreamLease lease = {});
 
     // Streams a chunked downstream response after upstream headers are
@@ -153,7 +154,8 @@ class ProxySession : public std::enable_shared_from_this<ProxySession> {
 // snapshots. Connection pooling is introduced alongside this stage.
 class ReverseProxy {
    public:
-    ReverseProxy(std::vector<UpstreamEndpoint> upstreams, ProxyLimits limits = {});
+    ReverseProxy(net::asio::io_context::executor_type executor,
+                 std::vector<UpstreamEndpoint> upstreams, ProxyLimits limits = {});
     net::Awaitable<HttpResponse> operator()(RequestContext& context, HttpRequest request) const;
     [[nodiscard]] std::shared_ptr<HealthStateStore> health() const noexcept;
     void stop() const;
@@ -163,14 +165,17 @@ class ReverseProxy {
                                             std::size_t index, std::uint64_t generation,
                                             std::chrono::steady_clock::time_point deadline) const;
     struct State {
-        State(std::vector<UpstreamEndpoint> values, ProxyLimits configured_limits)
-            : upstreams(std::move(values)), limits(std::move(configured_limits)) {}
+        State(net::asio::io_context::executor_type executor, std::vector<UpstreamEndpoint> values,
+              ProxyLimits configured_limits)
+            : base_executor(executor),
+              upstreams(std::move(values)),
+              limits(std::move(configured_limits)) {}
+        net::asio::io_context::executor_type base_executor;
         std::vector<UpstreamEndpoint> upstreams;
         ProxyLimits limits;
         std::shared_ptr<HealthStateStore> health;
         std::vector<std::shared_ptr<CircuitBreaker>> circuits;
-        [[nodiscard]] std::shared_ptr<UpstreamPool> poolFor(std::size_t index,
-                                                            net::asio::any_io_executor executor);
+        [[nodiscard]] std::shared_ptr<UpstreamPool> poolFor(std::size_t index);
         mutable std::mutex pools_mutex;
         bool stopping{false};
         std::vector<std::shared_ptr<UpstreamPool>> pools;

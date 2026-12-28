@@ -1,11 +1,8 @@
 #include "pulsegate/http/reverse_proxy.h"
 
 #include <algorithm>
-#include <boost/asio/bind_executor.hpp>
-#include <boost/asio/connect.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/ip/address.hpp>
-#include <boost/asio/write.hpp>
 #include <charconv>
 #include <stdexcept>
 #include <utility>
@@ -378,8 +375,9 @@ HttpResponse makeProxyErrorResponse(ProxyError error) {
     return response;
 }
 
-ProxySession::ProxySession(net::asio::any_io_executor executor, UpstreamEndpoint upstream,
-                           ProxyLimits limits, UpstreamLease lease)
+ProxySession::ProxySession(net::asio::any_io_executor executor,
+                           net::asio::io_context::executor_type base_executor,
+                           UpstreamEndpoint upstream, ProxyLimits limits, UpstreamLease lease)
     : executor_(std::move(executor)),
       upstream_(std::move(upstream)),
       limits_(limits),
@@ -397,7 +395,7 @@ ProxySession::ProxySession(net::asio::any_io_executor executor, UpstreamEndpoint
     if (lease_ && lease_->connection_ && lease_->connection_->transport) {
         connection_ = lease_->connection_->transport;
     } else {
-        connection_ = std::make_shared<UpstreamConnection>(executor_, upstream_);
+        connection_ = std::make_shared<UpstreamConnection>(base_executor, upstream_);
     }
 }
 
@@ -469,20 +467,20 @@ net::Awaitable<bool> ProxySession::resolve() {
 net::Awaitable<bool> ProxySession::connect(const RequestContext& context) {
     state_ = ProxyState::Connecting;
     armPhase(limits_.connect_timeout, ProxyStopReason::ConnectTimeout);
-    net::ErrorCode error;
     const auto started = std::chrono::steady_clock::now();
-    co_await net::asio::async_connect(
-        connection_->socket(), resolved_,
-        net::asio::redirect_error(
-            net::asio::bind_executor(connection_->executor(), net::use_awaitable), error));
+    const auto error = co_await connection_->connect(resolved_);
     const auto elapsed = std::chrono::steady_clock::now() - started;
     if (context.observability) {
+        // Report the observed TCP result. A caller-side deadline can win
+        // after a successful handshake while the completion is in transit;
+        // the proxy outcome still reports that timeout below.
         const auto result = !error ? "success" : outcomeName(errorForStopReason());
         context.observability->metrics().recordConnect(context.upstream, result, elapsed);
     }
     phase_deadline_->disarm();
+    if (stop_reason_ != ProxyStopReason::None) co_return false;
     if (error) {
-        if (stop_reason_ == ProxyStopReason::None) stop_reason_ = ProxyStopReason::InternalError;
+        stop_reason_ = ProxyStopReason::InternalError;
         co_return false;
     }
     co_return true;
@@ -491,12 +489,9 @@ net::Awaitable<bool> ProxySession::connect(const RequestContext& context) {
 net::Awaitable<bool> ProxySession::sendRequest(const std::string& bytes) {
     state_ = ProxyState::SendingRequest;
     armPhase(limits_.response_timeout, ProxyStopReason::ResponseTimeout);
-    net::ErrorCode error;
-    co_await net::asio::async_write(
-        connection_->socket(), net::asio::buffer(bytes),
-        net::asio::redirect_error(
-            net::asio::bind_executor(connection_->executor(), net::use_awaitable), error));
+    const auto error = co_await connection_->write(net::asio::buffer(bytes));
     phase_deadline_->disarm();
+    if (stop_reason_ != ProxyStopReason::None) co_return false;
     if (error) {
         if (stop_reason_ == ProxyStopReason::None) stop_reason_ = ProxyStopReason::InternalError;
         co_return false;
@@ -586,11 +581,8 @@ net::Awaitable<ProxyResult> ProxySession::forwardResponse(RequestContext& contex
             const auto window = std::min(room, limits_.read_chunk_bytes);
             auto writable = input_.prepare(window).first(window);
             armPhase(limits_.response_timeout, ProxyStopReason::ResponseTimeout);
-            net::ErrorCode error;
-            const auto count = co_await connection_->socket().async_read_some(
-                net::asio::buffer(writable.data(), writable.size()),
-                net::asio::redirect_error(
-                    net::asio::bind_executor(connection_->executor(), net::use_awaitable), error));
+            const auto [error, count] =
+                co_await connection_->read(net::asio::buffer(writable.data(), writable.size()));
             phase_deadline_->disarm();
             input_.commit(count);
             if (stop_reason_ != ProxyStopReason::None) co_return finish(errorForStopReason());
@@ -633,7 +625,9 @@ void ProxySession::disarmTimers() {
     total_deadline_->disarm();
 }
 void ProxySession::cancelInExecutor(ProxyStopReason reason) {
-    if (stop_reason_ != ProxyStopReason::None) return;
+    // A completed transaction may already have returned its transport to the
+    // pool. A late cancellation must not close a subsequent user's lease.
+    if (state_ == ProxyState::Complete || stop_reason_ != ProxyStopReason::None) return;
     if (writing_ && reason == ProxyStopReason::TotalTimeout)
         reason = ProxyStopReason::DownstreamTimeout;
     stop_reason_ = reason;
@@ -664,8 +658,9 @@ ProxyError ProxySession::errorForStopReason() const noexcept {
     return ProxyError::ConnectFailure;
 }
 
-ReverseProxy::ReverseProxy(std::vector<UpstreamEndpoint> upstreams, ProxyLimits limits)
-    : state_(std::make_shared<State>(std::move(upstreams), std::move(limits))) {
+ReverseProxy::ReverseProxy(net::asio::io_context::executor_type executor,
+                           std::vector<UpstreamEndpoint> upstreams, ProxyLimits limits)
+    : state_(std::make_shared<State>(executor, std::move(upstreams), std::move(limits))) {
     if (state_->upstreams.empty())
         throw std::invalid_argument("reverse proxy requires an upstream");
     normalizePublicAuthority(state_->limits);
@@ -684,14 +679,13 @@ ReverseProxy::ReverseProxy(std::vector<UpstreamEndpoint> upstreams, ProxyLimits 
     }
 }
 
-std::shared_ptr<UpstreamPool> ReverseProxy::State::poolFor(std::size_t index,
-                                                           net::asio::any_io_executor executor) {
+std::shared_ptr<UpstreamPool> ReverseProxy::State::poolFor(std::size_t index) {
     std::scoped_lock lock(pools_mutex);
     if (stopping) return {};
     if (pools.empty()) pools.resize(upstreams.size());
     if (!pools[index]) {
-        pools[index] = std::make_shared<UpstreamPool>(std::move(executor), upstreams[index],
-                                                      limits.pool_limits);
+        pools[index] =
+            std::make_shared<UpstreamPool>(base_executor, upstreams[index], limits.pool_limits);
     }
     return pools[index];
 }
@@ -805,7 +799,7 @@ net::Awaitable<ProxyResult> ReverseProxy::tryEndpoint(
         if (!settled) breaker->settle(generation, CircuitBreaker::Outcome::Neutral);
     });
     context.upstream = endpoint.host + ":" + endpoint.service;
-    const auto pool = state_->poolFor(index, context.executor);
+    const auto pool = state_->poolFor(index);
     net::ErrorCode acquire_error;
     UpstreamLease lease;
     if (pool)
@@ -823,8 +817,8 @@ net::Awaitable<ProxyResult> ReverseProxy::tryEndpoint(
         co_return ProxyResult{
             .error = error, .response = std::move(response), .upstream = endpoint};
     }
-    auto session = std::make_shared<ProxySession>(context.executor, endpoint, state_->limits,
-                                                  std::move(lease));
+    auto session = std::make_shared<ProxySession>(context.executor, state_->base_executor, endpoint,
+                                                  state_->limits, std::move(lease));
     if (context.set_current_proxy) context.set_current_proxy(session);
     auto result = co_await session->forwardUntil(context, request, deadline);
     if (context.set_current_proxy) context.set_current_proxy({});

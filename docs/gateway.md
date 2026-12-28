@@ -13,6 +13,7 @@
 ```
 
 [运行时](../src/runtime/asio_runtime.cpp)让多个 worker 共享一个 `io_context`。每条 [Session](../src/http/http_server.cpp) 用自己的 strand 串行处理连接状态，各端点的[连接池](../src/http/upstream_pool.cpp)用独立 strand 管理租约和等待队列。路由和代理事务分别见 [Router](../src/http/router.cpp) 和 [ReverseProxy](../src/http/reverse_proxy.cpp)。
+池 strand 与每条上游 TCP 连接的 strand 都从裸 `io_context` executor 创建，互不嵌套。连接自己的 strand 启动、完成和取消 socket 操作，完成后回到原下游 Session executor；代理状态、解析器、计时器与下游写入不迁移。连接池的容量、空闲连接与租约规则不因此改变。
 
 ## 代理与响应边界
 

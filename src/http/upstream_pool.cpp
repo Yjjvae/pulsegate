@@ -119,15 +119,17 @@ bool UpstreamPoolPolicy::reusable(const UpstreamConnectionRecord& connection) co
            std::chrono::steady_clock::now() - connection.last_used_at < limits_.idle_timeout;
 }
 
-UpstreamPool::UpstreamPool(net::asio::any_io_executor executor, PoolLimits limits)
-    : strand_(net::asio::make_strand(std::move(executor))),
+UpstreamPool::UpstreamPool(net::asio::io_context::executor_type executor, PoolLimits limits)
+    : base_executor_(executor),
+      strand_(net::asio::make_strand(base_executor_)),
       policy_(limits),
       limits_(limits),
       cleanup_timer_(strand_) {}
 
-UpstreamPool::UpstreamPool(net::asio::any_io_executor executor, UpstreamEndpoint endpoint,
+UpstreamPool::UpstreamPool(net::asio::io_context::executor_type executor, UpstreamEndpoint endpoint,
                            PoolLimits limits)
-    : strand_(net::asio::make_strand(std::move(executor))),
+    : base_executor_(executor),
+      strand_(net::asio::make_strand(base_executor_)),
       policy_(limits),
       limits_(limits),
       endpoint_(std::move(endpoint)),
@@ -187,7 +189,7 @@ void UpstreamPool::completeWaiter(std::shared_ptr<Waiter> waiter, net::ErrorCode
 
 void UpstreamPool::attachTransport(UpstreamLease& lease) {
     if (!endpoint_ || !lease.connection_ || lease.connection_->transport) return;
-    lease.connection_->transport = std::make_shared<UpstreamConnection>(strand_, *endpoint_);
+    lease.connection_->transport = std::make_shared<UpstreamConnection>(base_executor_, *endpoint_);
 }
 
 void UpstreamPool::stop() {
