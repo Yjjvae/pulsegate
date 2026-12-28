@@ -44,6 +44,8 @@ upstreams:
     response_timeout_ms: 2000
     downstream_write_timeout_ms: 5000
     max_connections_per_endpoint: 64
+    # Omit to retain min(8, max_connections_per_endpoint).
+    max_idle_connections_per_endpoint: 8
 
 logging:
   level: info

@@ -5,11 +5,13 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read.hpp>
 #include <boost/asio/read_until.hpp>
 #include <boost/asio/socket_base.hpp>
+#include <boost/asio/use_future.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/system/system_error.hpp>
 #include <charconv>
@@ -252,7 +254,7 @@ class ProxyRunningServer {
         std::optional<pulsegate::http::ProxyLimits> proxy_limits = std::nullopt,
         WriteFault fault = WriteFault::None)
         : router_(std::make_shared<pulsegate::http::Router>()),
-          proxy_(std::move(upstreams),
+          proxy_(context_.get_executor(), std::move(upstreams),
                  [proxy_limits] {
                      pulsegate::http::ProxyLimits limits;
                      if (proxy_limits) limits = *proxy_limits;
@@ -1592,6 +1594,85 @@ TEST(AsyncHttpServerTest, ReusesAnEligibleUpstreamConnectionAcrossTransactions) 
     EXPECT_TRUE(metrics.substr(start, metrics.find('\n', start) - start).ends_with("} 1"));
     EXPECT_NE(metrics.find("pulsegate_upstream_pool_wait_duration_seconds_count 0\n"),
               std::string::npos);
+}
+
+TEST(AsyncHttpServerTest, LateCancellationOfCompletedSessionCannotCloseReusedTransport) {
+    using namespace pulsegate::http;
+    MockUpstream upstream(
+        {"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nOK"}, 2);
+    const auto endpoint = upstream.endpoint();
+    asio::io_context context;
+    const auto first_owner = asio::make_strand(context);
+    const auto second_owner = asio::make_strand(context);
+    ProxyLimits limits;
+    limits.total_timeout = std::chrono::seconds(2);
+    limits.pool_limits.max_connections = 1;
+    limits.pool_limits.max_idle_connections = 1;
+    ReverseProxy proxy(
+        context.get_executor(),
+        {{.host = endpoint.address().to_string(), .service = std::to_string(endpoint.port())}},
+        limits);
+    std::shared_ptr<ProxySession> completed;
+    std::string first_frames;
+    std::string second_frames;
+    RequestContext first{};
+    first.executor = first_owner;
+    first.set_current_proxy = [&](std::weak_ptr<ProxySession> next) {
+        EXPECT_TRUE(first_owner.running_in_this_thread());
+        if (auto session = next.lock()) completed = std::move(session);
+    };
+    first.write_downstream = [&](std::string bytes) -> pulsegate::net::Awaitable<bool> {
+        EXPECT_TRUE(first_owner.running_in_this_thread());
+        first_frames += bytes;
+        co_return true;
+    };
+    RequestContext second{};
+    second.executor = second_owner;
+    second.write_downstream = [&](std::string bytes) -> pulsegate::net::Awaitable<bool> {
+        EXPECT_TRUE(second_owner.running_in_this_thread());
+        second_frames += bytes;
+        co_return true;
+    };
+    HttpRequest request;
+    request.method = HttpMethod::Get;
+    request.target = "/proxy/";
+    request.headers.add("Host", "localhost");
+    auto guard = asio::make_work_guard(context);
+    std::jthread worker1([&] { context.run(); });
+    std::jthread worker2([&] { context.run(); });
+    auto first_result = asio::co_spawn(first_owner, proxy(first, request), asio::use_future);
+    const auto first_ready = first_result.wait_for(std::chrono::seconds(3));
+    EXPECT_EQ(first_ready, std::future_status::ready);
+    if (first_ready == std::future_status::ready) {
+        EXPECT_NO_THROW(EXPECT_TRUE(first_result.get().already_written));
+        EXPECT_TRUE(first_frames.ends_with("2\r\nOK\r\n0\r\n\r\n"));
+        EXPECT_TRUE(completed);
+        if (completed) {
+            // Keep the old transaction alive even after its lease was
+            // returned. Execute a late cancel before the next transaction.
+            auto cancelled = std::make_shared<std::promise<void>>();
+            auto cancel_done = cancelled->get_future();
+            asio::post(first_owner, [completed, cancelled] {
+                completed->cancel(ProxyStopReason::DownstreamClosed);
+                cancelled->set_value();
+            });
+            EXPECT_EQ(cancel_done.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+            auto second_result =
+                asio::co_spawn(second_owner, proxy(second, request), asio::use_future);
+            const auto second_ready = second_result.wait_for(std::chrono::seconds(3));
+            EXPECT_EQ(second_ready, std::future_status::ready);
+            if (second_ready == std::future_status::ready) {
+                EXPECT_NO_THROW(EXPECT_TRUE(second_result.get().already_written));
+                EXPECT_TRUE(second_frames.ends_with("2\r\nOK\r\n0\r\n\r\n"));
+            }
+        }
+    }
+    proxy.stop();
+    guard.reset();
+    worker1.join();
+    worker2.join();
+    EXPECT_TRUE(waitUntil([&] { return upstream.received(); }));
+    EXPECT_EQ(upstream.connectionCount(), 1U);
 }
 
 TEST(AsyncHttpServerTest, RateLimitRejectsBeforeASecondProxyRequestReachesUpstream) {

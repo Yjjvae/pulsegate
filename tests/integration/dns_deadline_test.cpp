@@ -85,7 +85,7 @@ TEST_F(DnsDeadlineTest, TimeoutReleasesOnlyLeaseBeforeResolverReturns) {
     limits.dns_timeout = 100ms;
     limits.pool_limits.max_connections = limits.pool_limits.max_idle_connections = 1;
     limits.pool_limits.max_waiters = 0;
-    ReverseProxy proxy({endpoint}, limits);
+    ReverseProxy proxy(io.get_executor(), {endpoint}, limits);
     std::vector<int> statuses;
     for (std::size_t i = 1; i <= 2; ++i) {
         net::asio::co_spawn(context.executor, proxy(context, HttpRequest{}),
@@ -145,10 +145,10 @@ TEST_F(DnsDeadlineTest, FailoverBlockedDnsReachesHealthyEndpoint) {
     ProxyLimits limits;
     limits.dns_timeout = 200ms;
     limits.total_timeout = 2s;
-    ReverseProxy control({b}, limits);
+    ReverseProxy control(io.get_executor(), {b}, limits);
     // A cold, independent pool forces the second transaction to resolve B
     // anew rather than reuse the control connection. Production is unchanged.
-    ReverseProxy fault({a, b}, limits);
+    ReverseProxy fault(io.get_executor(), {a, b}, limits);
     std::weak_ptr<ProxySession> current;
     std::string current_endpoint;
     std::vector<std::pair<std::string, ProxyStopReason>> attempts;
@@ -359,7 +359,8 @@ TEST_F(DnsDeadlineTest, TotalDeadlineWinsWhileDnsDeadlineIsStillPending) {
     ProxyLimits limits;
     limits.total_timeout = 100ms;
     limits.dns_timeout = 1min;
-    auto session = std::make_shared<ProxySession>(context.executor, endpoint, limits);
+    auto session =
+        std::make_shared<ProxySession>(context.executor, io.get_executor(), endpoint, limits);
     std::vector<ProxyError> outcomes;
     net::asio::co_spawn(context.executor, session->forward(context, HttpRequest{}),
                         [&](std::exception_ptr error, ProxyResult result) {
@@ -377,7 +378,7 @@ TEST_F(DnsDeadlineTest, TotalDeadlineWinsWhileDnsDeadlineIsStillPending) {
 TEST_F(DnsDeadlineTest, ShutdownCancelsLookupWithoutPenalizingUpstream) {
     ProxyLimits limits;
     limits.total_timeout = limits.dns_timeout = 1min;
-    ReverseProxy proxy({endpoint}, limits);
+    ReverseProxy proxy(io.get_executor(), {endpoint}, limits);
     std::weak_ptr<ProxySession> session;
     context.set_current_proxy = [&](auto current) { session = current; };
     int completions = 0;

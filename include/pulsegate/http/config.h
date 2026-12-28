@@ -108,12 +108,16 @@ struct ConfigReloadResult {
 class ConfigManager : public std::enable_shared_from_this<ConfigManager> {
    public:
     using ReloadHandler = std::function<void(ConfigReloadResult)>;
+    // Runtime owns pool resources. Completion is called only after all
+    // affected pools have applied the validated pair (new pools included).
+    using ApplyPoolLimits =
+        std::function<void(const Config&, const Config&, std::function<void()>)>;
 
     ConfigManager(net::asio::any_io_executor executor, std::filesystem::path path,
                   std::shared_ptr<const ConfigSnapshot> initial);
     ~ConfigManager();
 
-    void requestReload(ReloadHandler handler = {});
+    void requestReload(ReloadHandler handler = {}, ApplyPoolLimits apply_pool_limits = {});
     [[nodiscard]] std::shared_ptr<const ConfigSnapshot> snapshot() const noexcept;
 
    private:

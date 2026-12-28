@@ -2,12 +2,19 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/read.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_future.hpp>
+#include <boost/asio/write.hpp>
+#include <future>
+#include <stdexcept>
+#include <string_view>
 #include <thread>
 
 #include "pulsegate/http/observability.h"
@@ -33,6 +40,141 @@ TEST(UpstreamPoolPolicyTest, ReusesReturnedConnectionExclusively) {
     EXPECT_EQ(pool.idleCount(), 0U);
 }
 
+TEST(UpstreamPoolPolicyTest, ShrinkPreservesBusyLeasesAndTrimsIdle) {
+    UpstreamPoolPolicy pool({.max_connections = 4, .max_idle_connections = 4});
+    auto first = pool.acquire();
+    auto second = pool.acquire();
+    auto third = pool.acquire();
+    auto fourth = pool.acquire();
+    const auto newest = fourth.connectionId();
+    pool.releaseReusable(std::move(third));
+    pool.releaseReusable(std::move(fourth));
+    ASSERT_EQ(pool.idleCount(), 2U);
+    pool.updateCapacity(3, 2);
+    ASSERT_EQ(pool.idleCount(), 1U);
+    auto reused = pool.acquire();
+    EXPECT_EQ(reused.connectionId(), newest);
+    pool.updateCapacity(1, 1);
+    EXPECT_EQ(pool.busyCount(), 3U);
+    EXPECT_FALSE(pool.acquire().valid());
+    pool.releaseReusable(std::move(first));
+    EXPECT_FALSE(pool.acquire().valid());
+    pool.releaseReusable(std::move(second));
+    EXPECT_FALSE(pool.acquire().valid());
+    pool.releaseReusable(std::move(reused));
+    ASSERT_EQ(pool.idleCount(), 1U);
+    EXPECT_EQ(pool.acquire().connectionId(), newest);
+    EXPECT_THROW(pool.updateCapacity(1, 2), std::invalid_argument);
+    EXPECT_THROW(pool.updateCapacity(1, 0), std::invalid_argument);
+}
+
+TEST(UpstreamPoolTest, GrowingCapacityAcknowledgesAndWakesBothExistingWaiters) {
+    asio::io_context context;
+    auto obs = std::make_shared<Observability>();
+    auto pool = std::make_shared<UpstreamPool>(
+        context.get_executor(), PoolLimits{.max_connections = 1,
+                                           .max_idle_connections = 1,
+                                           .max_waiters = 2,
+                                           .acquire_timeout = std::chrono::seconds(5)});
+    std::vector<UpstreamLease> leases;
+    std::string order;
+    const auto acquire = [&](char name) {
+        pool->asyncAcquireUntil(
+            std::chrono::steady_clock::time_point::max(), obs,
+            asio::bind_executor(context.get_executor(),
+                                [&, name](net::ErrorCode error, UpstreamLease lease) {
+                                    EXPECT_FALSE(error);
+                                    if (lease.valid()) leases.push_back(std::move(lease));
+                                    order += name;
+                                }));
+    };
+    acquire('A');
+    context.poll();
+    acquire('B');
+    acquire('C');
+    context.poll();
+    ASSERT_EQ(order, "A");
+    EXPECT_NE(obs->renderPrometheus().find("pulsegate_upstream_pool_waiters 2\n"),
+              std::string::npos);
+    bool acknowledged = false;
+    pool->updateCapacity(3, 2, [&] { acknowledged = true; });
+    context.poll();
+    EXPECT_TRUE(acknowledged);
+    EXPECT_EQ(order, "ABC");
+    EXPECT_EQ(leases.size(), 3U);
+    EXPECT_NE(obs->renderPrometheus().find("pulsegate_upstream_pool_waiters 0\n"),
+              std::string::npos);
+    for (auto& lease : leases) pool->releaseReusable(std::move(lease));
+    pool->stop();
+    context.run();
+}
+
+TEST(UpstreamPoolTest, GrowingCapacityDoesNotReviveExpiredWaiter) {
+    asio::io_context context;
+    auto pool = std::make_shared<UpstreamPool>(
+        context.get_executor(), PoolLimits{.max_connections = 1, .max_idle_connections = 1});
+    UpstreamLease held;
+    pool->asyncAcquire(
+        asio::bind_executor(context.get_executor(), [&](net::ErrorCode error, UpstreamLease lease) {
+            EXPECT_FALSE(error);
+            held = std::move(lease);
+        }));
+    context.poll();
+    ASSERT_TRUE(held.valid());
+    std::size_t calls = 0;
+    net::ErrorCode result;
+    pool->asyncAcquireUntil(
+        std::chrono::steady_clock::now() - std::chrono::milliseconds(1),
+        asio::bind_executor(context.get_executor(), [&](net::ErrorCode error, UpstreamLease lease) {
+            ++calls;
+            result = error;
+            EXPECT_FALSE(lease.valid());
+        }));
+    // Both operations are posted in order to the same strand before it runs.
+    // Growth must check the expired timer even if its handler has not run.
+    bool acknowledged = false;
+    pool->updateCapacity(2, 2, [&] { acknowledged = true; });
+    context.poll();
+    EXPECT_EQ(calls, 1U);
+    EXPECT_EQ(result, asio::error::timed_out);
+    EXPECT_TRUE(acknowledged);
+    pool->releaseReusable(std::move(held));
+    pool->stop();
+    context.run();
+}
+
+TEST(UpstreamPoolTest, StopBeforeCapacityUpdateNeverGrantsQueuedLease) {
+    asio::io_context context;
+    auto pool = std::make_shared<UpstreamPool>(
+        context.get_executor(), PoolLimits{.max_connections = 1, .max_idle_connections = 1});
+    UpstreamLease held;
+    pool->asyncAcquire(
+        asio::bind_executor(context.get_executor(), [&](net::ErrorCode error, UpstreamLease lease) {
+            EXPECT_FALSE(error);
+            held = std::move(lease);
+        }));
+    context.poll();
+    ASSERT_TRUE(held.valid());
+    std::size_t calls = 0;
+    net::ErrorCode result;
+    pool->asyncAcquire(
+        asio::bind_executor(context.get_executor(), [&](net::ErrorCode error, UpstreamLease lease) {
+            ++calls;
+            result = error;
+            EXPECT_FALSE(lease.valid());
+        }));
+    pool->stop();
+    bool acknowledged = false;
+    pool->updateCapacity(2, 2, [&] { acknowledged = true; });
+    context.poll();
+    EXPECT_EQ(calls, 1U);
+    EXPECT_EQ(result, asio::error::operation_aborted);
+    EXPECT_TRUE(acknowledged);
+    pool->releaseReusable(std::move(held));
+    context.restart();
+    context.run();
+}
+
 TEST(UpstreamConnectionTest, StartsClosedAndRetainsItsEndpointIdentity) {
     boost::asio::io_context context;
     UpstreamConnection connection(context.get_executor(),
@@ -40,6 +182,110 @@ TEST(UpstreamConnectionTest, StartsClosedAndRetainsItsEndpointIdentity) {
     EXPECT_EQ(connection.endpoint().host, "backend.local");
     EXPECT_EQ(connection.endpoint().service, "8081");
     EXPECT_FALSE(connection.isOpen());
+}
+
+TEST(UpstreamConnectionTest, DistinctConnectionsRunOnIndependentOwnerStrands) {
+    asio::io_context context;
+    auto guard = asio::make_work_guard(context);
+    auto first = std::make_shared<UpstreamConnection>(
+        context.get_executor(), UpstreamEndpoint{.host = "127.0.0.1", .service = "8081"});
+    auto second = std::make_shared<UpstreamConnection>(
+        context.get_executor(), UpstreamEndpoint{.host = "127.0.0.1", .service = "8081"});
+    std::promise<void> first_entered;
+    std::promise<void> second_entered;
+    std::promise<void> release;
+    auto release_future = release.get_future().share();
+    auto first_future = first_entered.get_future();
+    auto second_future = second_entered.get_future();
+    asio::post(first->executor(), [&] {
+        first_entered.set_value();
+        release_future.wait();
+    });
+    std::jthread worker1([&] { context.run(); });
+    std::jthread worker2([&] { context.run(); });
+    EXPECT_EQ(first_future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    asio::post(second->executor(), [&] { second_entered.set_value(); });
+    // No release of the first owner until the second has had a chance to run.
+    EXPECT_EQ(second_future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    release.set_value();
+    guard.reset();
+    worker1.join();
+    worker2.join();
+}
+
+TEST(UpstreamConnectionTest, SocketOperationsReturnToCallerStrandAndCancelCannotReopen) {
+    asio::io_context context;
+    const auto caller = asio::make_strand(context);
+    net::tcp::acceptor acceptor(context,
+                                net::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
+    const auto port = std::to_string(acceptor.local_endpoint().port());
+    net::tcp::resolver resolver(context);
+    const auto endpoints = resolver.resolve("127.0.0.1", port);
+    auto connection = std::make_shared<UpstreamConnection>(
+        context.get_executor(), UpstreamEndpoint{.host = "127.0.0.1", .service = port});
+    auto server = asio::co_spawn(
+        context,
+        [&]() -> net::Awaitable<void> {
+            auto socket = co_await acceptor.async_accept(net::use_awaitable);
+            std::array<char, 4> request{};
+            co_await asio::async_read(socket, asio::buffer(request), net::use_awaitable);
+            EXPECT_EQ(std::string_view(request.data(), request.size()), "PING");
+            co_await asio::async_write(socket, asio::buffer("PONG", 4), net::use_awaitable);
+            // Keep the peer open without more bytes; cancellation of the
+            // caller's next read closes the transport.
+            std::array<char, 1> extra{};
+            net::ErrorCode closed;
+            co_await socket.async_read_some(asio::buffer(extra),
+                                            asio::redirect_error(net::use_awaitable, closed));
+            EXPECT_TRUE(closed);
+        },
+        asio::use_future);
+    auto client = asio::co_spawn(
+        caller,
+        [&]() -> net::Awaitable<void> {
+            EXPECT_TRUE(caller.running_in_this_thread());
+            const auto connected = co_await connection->connect(endpoints);
+            EXPECT_TRUE(caller.running_in_this_thread());
+            EXPECT_FALSE(connected);
+            if (connected) co_return;
+            EXPECT_TRUE(connection->isOpen());
+            const auto sent = co_await connection->write(asio::buffer("PING", 4));
+            EXPECT_TRUE(caller.running_in_this_thread());
+            EXPECT_FALSE(sent);
+            if (sent) co_return;
+            std::array<char, 4> response{};
+            std::size_t size = 0;
+            while (size < response.size()) {
+                const auto [error, count] = co_await connection->read(
+                    asio::buffer(response.data() + size, response.size() - size));
+                EXPECT_TRUE(caller.running_in_this_thread());
+                EXPECT_FALSE(error);
+                if (error || count == 0) co_return;
+                size += count;
+            }
+            EXPECT_EQ(std::string_view(response.data(), response.size()), "PONG");
+            // This post cannot run on the caller strand until the current
+            // coroutine has suspended and submitted the read to its owner.
+            asio::post(caller, [connection] { connection->cancelAndClose(); });
+            const auto [aborted, count] = co_await connection->read(asio::buffer(response));
+            EXPECT_TRUE(caller.running_in_this_thread());
+            EXPECT_EQ(aborted, asio::error::operation_aborted);
+            EXPECT_EQ(count, 0U);
+            // A close queued to the owner must prevent a later connect from
+            // reopening that transport, even if the caller runs concurrently.
+            const auto cancelled = co_await connection->connect(endpoints);
+            EXPECT_TRUE(caller.running_in_this_thread());
+            EXPECT_EQ(cancelled, asio::error::operation_aborted);
+            EXPECT_FALSE(connection->isOpen());
+        },
+        asio::use_future);
+    std::jthread worker([&] { context.run_for(std::chrono::seconds(3)); });
+    context.run_for(std::chrono::seconds(3));
+    worker.join();
+    ASSERT_EQ(client.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    ASSERT_EQ(server.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    EXPECT_NO_THROW(client.get());
+    EXPECT_NO_THROW(server.get());
 }
 
 TEST(UpstreamPoolPolicyTest, EnforcesCapacityAndDiscardNeverReturnsIdle) {
