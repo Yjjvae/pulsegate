@@ -7,7 +7,7 @@
 #include "pulsegate/core/version.h"
 
 TEST(CoreSmokeTest, ReportsProjectVersion) {
-    EXPECT_EQ(pulsegate::core::version(), "2.0.0");
+    EXPECT_EQ(pulsegate::core::version(), "2.1.0");
 }
 
 TEST(AsioSmokeTest, ExecutesPostedHandler) {

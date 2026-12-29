@@ -80,7 +80,8 @@ enum class ProxyError {
     Cancelled,
     LocalFailure,
     UnsupportedRequest,
-    InvalidAuthority
+    InvalidAuthority,
+    InvalidUpload
 };
 
 struct ProxyResult {
@@ -96,7 +97,8 @@ struct ProxyResult {
 
 // Canonical HTTP authority: DNS name, IPv4 or bracketed IPv6, optional port.
 // A default HTTP port is omitted. Invalid/ambiguous names return nullopt.
-[[nodiscard]] std::optional<std::string> canonicalPublicAuthority(std::string_view authority);
+[[nodiscard]] std::optional<std::string> canonicalPublicAuthority(std::string_view authority,
+                                                                  unsigned default_port = 80);
 [[nodiscard]] std::string serializeUpstreamRequest(
     const HttpRequest& request, const UpstreamEndpoint& upstream, const RequestContext& context,
     std::optional<std::string_view> public_authority = std::nullopt);
@@ -143,6 +145,8 @@ class ProxySession : public std::enable_shared_from_this<ProxySession> {
     std::shared_ptr<net::Deadline> total_deadline_;
     std::function<void()> cancel_write_;
     bool writing_{false};
+    bool reading_upload_{false};
+    std::function<void()> cancel_upload_;
     net::Buffer input_;
     HttpResponseParser parser_;
     std::shared_ptr<net::ResolveOperation> lookup_;

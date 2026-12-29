@@ -1,5 +1,6 @@
 #include "pulsegate/http/http_server.h"
 
+#include <algorithm>
 #include <atomic>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/write.hpp>
@@ -17,37 +18,6 @@
 
 namespace pulsegate::http {
 namespace {
-
-HttpResponse makeErrorResponse(ParseResult result) {
-    HttpResponse response;
-    response.close_connection = true;
-    switch (result) {
-        case ParseResult::BadRequest:
-            response.status_code = 400;
-            response.reason = "Bad Request";
-            response.body = "bad request\n";
-            break;
-        case ParseResult::HeaderTooLarge:
-            response.status_code = 431;
-            response.reason = "Request Header Fields Too Large";
-            response.body = "request header fields too large\n";
-            break;
-        case ParseResult::BodyTooLarge:
-            response.status_code = 413;
-            response.reason = "Content Too Large";
-            response.body = "request body too large\n";
-            break;
-        case ParseResult::UnsupportedTransferEncoding:
-            response.status_code = 501;
-            response.reason = "Not Implemented";
-            response.body = "transfer encoding is not supported\n";
-            break;
-        case ParseResult::NeedMore:
-        case ParseResult::Complete:
-            throw std::logic_error("cannot convert a non-error parse result to a response");
-    }
-    return response;
-}
 
 void logCoroutineFailure(std::string_view operation, std::exception_ptr error) {
     try {
@@ -112,6 +82,14 @@ const char* toString(StopReason reason) noexcept {
             return "resource_limit";
         case StopReason::InternalError:
             return "internal_error";
+        case StopReason::TlsHandshakeFailed:
+            return "tls_handshake_failed";
+        case StopReason::TlsHandshakeTimeout:
+            return "tls_handshake_timeout";
+        case StopReason::TlsTransportError:
+            return "tls_transport_error";
+        case StopReason::TlsShutdownTimeout:
+            return "tls_shutdown_timeout";
     }
     return "unknown";
 }
@@ -199,8 +177,8 @@ void SessionRegistry::pruneExpiredLocked() {
 HttpSession::HttpSession(net::tcp::socket socket, std::shared_ptr<Router> router,
                          std::shared_ptr<SessionRegistry> registry,
                          std::shared_ptr<Observability> observability, SessionId id,
-                         SessionLimits limits)
-    : socket_(std::move(socket)),
+                         SessionLimits limits, std::shared_ptr<net::DownstreamTlsContext> tls)
+    : transport_(std::move(socket), std::move(tls)),
       router_(std::move(router)),
       limits_(limits),
       input_(limits_.read_chunk_bytes, limits_.max_buffer_bytes),
@@ -208,7 +186,7 @@ HttpSession::HttpSession(net::tcp::socket socket, std::shared_ptr<Router> router
       registry_(std::move(registry)),
       observability_(std::move(observability)),
       id_(id),
-      deadline_(std::make_shared<net::Deadline>(socket_.get_executor())) {
+      deadline_(std::make_shared<net::Deadline>(transport_.socket().get_executor())) {
     if (!router_ || !registry_ || !observability_) {
         throw std::invalid_argument("HTTP session requires a router and session registry");
     }
@@ -224,7 +202,7 @@ HttpSession::HttpSession(net::tcp::socket socket, std::shared_ptr<Router> router
 
 void HttpSession::start() {
     const auto self = shared_from_this();
-    runtime::spawnGuarded(socket_.get_executor(), "http_session", self->run(),
+    runtime::spawnGuarded(transport_.socket().get_executor(), "http_session", self->run(),
                           [self](std::string_view operation, std::exception_ptr error) {
                               self->closeInExecutor(StopReason::InternalError);
                               logCoroutineFailure(operation, error);
@@ -233,12 +211,14 @@ void HttpSession::start() {
 
 void HttpSession::stop(StopReason reason) {
     const auto self = shared_from_this();
-    net::asio::dispatch(socket_.get_executor(), [self, reason] { self->stopInExecutor(reason); });
+    net::asio::dispatch(transport_.socket().get_executor(),
+                        [self, reason] { self->stopInExecutor(reason); });
 }
 
 void HttpSession::beginDrain() {
     const auto self = shared_from_this();
-    net::asio::dispatch(socket_.get_executor(), [self] { self->beginDrainInExecutor(); });
+    net::asio::dispatch(transport_.socket().get_executor(),
+                        [self] { self->beginDrainInExecutor(); });
 }
 
 SessionState HttpSession::state() const noexcept {
@@ -259,6 +239,22 @@ net::Awaitable<void> HttpSession::run() {
     if (state_ == SessionState::Created) {
         state_ = SessionState::Running;
     }
+    if (state_ == SessionState::Running && transport_.usesTls()) {
+        handshaking_ = true;
+        deadline_->arm(transport_.handshakeTimeout(), [weak = weak_from_this()] {
+            if (auto session = weak.lock())
+                session->stopInExecutor(StopReason::TlsHandshakeTimeout);
+        });
+        net::ErrorCode error;
+        co_await transport_.handshake(error);
+        handshaking_ = false;
+        deadline_->disarm();
+        if (error || state_ == SessionState::Closed) {
+            closeInExecutor(StopReason::TlsHandshakeFailed);
+            co_return;
+        }
+        graceful_tls_close_ = true;
+    }
     while (state_ == SessionState::Running || state_ == SessionState::Draining) {
         auto request = co_await readRequest();
         if (!request || state_ == SessionState::Closing || state_ == SessionState::Closed) {
@@ -270,12 +266,11 @@ net::Awaitable<void> HttpSession::run() {
         const auto request_started = std::chrono::steady_clock::now();
         const auto method = methodName(request->method);
         const auto target = safeTarget(request->target);
-        const auto bytes_in = request->body.size();
         response_bytes_ = 0;
         net::ErrorCode endpoint_error;
-        const auto peer = socket_.remote_endpoint(endpoint_error);
+        const auto peer = transport_.socket().remote_endpoint(endpoint_error);
         RequestContext context{
-            .executor = socket_.get_executor(),
+            .executor = transport_.socket().get_executor(),
             .request_id = router_->nextRequestId(),
             .peer = endpoint_error ? net::tcp::endpoint{} : peer,
             .downstream = weak_from_this(),
@@ -302,12 +297,24 @@ net::Awaitable<void> HttpSession::run() {
             .cancel_downstream_write =
                 [weak = weak_from_this()] {
                     if (auto session = weak.lock()) {
-                        net::ErrorCode ignored;
-                        session->socket_.cancel(ignored);
+                        if (session->transport_.usesTls()) {
+                            session->stopInExecutor(StopReason::TlsTransportError);
+                        } else {
+                            net::ErrorCode ignored;
+                            session->transport_.socket().cancel(ignored);
+                        }
                     }
                 },
             .observability = observability_,
-            .quota_cancel = quota_cancel_.slot()};
+            .quota_cancel = quota_cancel_.slot(),
+            .downstream_tls = transport_.usesTls()};
+        IncomingBody upload;
+        if (parser_.readingBody()) {
+            if (!parser_.chunked()) upload.length = parser_.fixedLength();
+            upload.read = [this](std::string& out) { return readBodyPiece(out); };
+            upload.cancel = [this] { closeInExecutor(StopReason::BodyTimeout); };
+            context.upload = &upload;
+        }
         HttpResponse response;
         try {
             response = co_await router_->handle(context, std::move(*request));
@@ -318,6 +325,11 @@ net::Awaitable<void> HttpSession::run() {
             throw;
         }
         current_proxy_.reset();
+        // Admission or upstream failure can finish before the client has sent
+        // its body. Those unread bytes must never become another request.
+        if (parser_.state() != ParseState::Complete) response.close_connection = true;
+        if (state_ == SessionState::Closed) break;
+        if (response.abort_stream) graceful_tls_close_ = false;
         if (!response.already_written) {
             co_await writeResponse(response, head_request);
         }
@@ -330,7 +342,7 @@ net::Awaitable<void> HttpSession::run() {
                                                  .target = target,
                                                  .status = response.status_code,
                                                  .duration = duration,
-                                                 .bytes_in = bytes_in,
+                                                 .bytes_in = parser_.decodedBytes(),
                                                  .bytes_out = response_bytes_,
                                                  .upstream = std::move(context.upstream),
                                                  .outcome = std::move(context.proxy_outcome)})) {
@@ -344,49 +356,109 @@ net::Awaitable<void> HttpSession::run() {
         parser_.reset();
     }
 
+    // No read/write remains in flight here. Send close_notify for ordinary closes
+    // but don't let a peer withholding its reply retain a registry slot.
+    if (graceful_tls_close_ && state_ != SessionState::Closed) {
+        deadline_->arm(std::chrono::seconds(1), [weak = weak_from_this()] {
+            if (auto session = weak.lock()) session->stopInExecutor(StopReason::TlsShutdownTimeout);
+        });
+        net::ErrorCode error;
+        co_await transport_.shutdownTls(error);
+        deadline_->disarm();
+        if (error && stop_reason_ == StopReason::None) stop_reason_ = StopReason::TlsTransportError;
+    }
     if (state_ != SessionState::Closed) {
         closeInExecutor(stop_reason_ == StopReason::None ? StopReason::PeerClosed : stop_reason_);
     }
 }
 
 net::Awaitable<std::optional<HttpRequest>> HttpSession::readRequest() {
+    std::string unused;
+    bool buffered = false;
+    send_continue_ = false;
     for (;;) {
-        const auto result = parser_.parse(input_);
-        if (result == ParseResult::Complete) {
-            co_return parser_.takeRequest();
+        const auto result = buffered ? parser_.parse(input_) : parser_.next(input_, unused, 1);
+        if (result == ParseResult::HeadersReady) {
+            if (!parser_.readingBody()) co_return parser_.takeRequest();
+            // Small fixed bodies keep the existing single-write proxy path.
+            if (parser_.chunked() || parser_.fixedLength() > IncomingBody::kSliceBytes ||
+                parser_.expectsContinue()) {
+                send_continue_ = parser_.expectsContinue();
+                co_return parser_.takeHeaders();
+            }
+            buffered = true;
+            continue;
         }
+        if (result == ParseResult::Complete) co_return parser_.takeRequest();
         if (result != ParseResult::NeedMore) {
             stop_reason_ = StopReason::ProtocolError;
             co_await writeParserError(result);
             co_return std::nullopt;
         }
-
-        auto writable = input_.prepare(limits_.read_chunk_bytes);
-        armReadDeadline();
-        reading_ = true;
-        const auto cleanup = runtime::makeScopeExit([this] {
-            reading_ = false;
-            deadline_->disarm();
-        });
-
-        net::ErrorCode error;
-        const auto count =
-            co_await socket_.async_read_some(net::asio::buffer(writable.data(), writable.size()),
-                                             net::asio::redirect_error(net::use_awaitable, error));
-        if (error) {
-            if (stop_reason_ == StopReason::None) {
-                stop_reason_ = StopReason::PeerClosed;
-            }
-            co_return std::nullopt;
-        }
-        if (count == 0) {
-            if (stop_reason_ == StopReason::None) {
-                stop_reason_ = StopReason::PeerClosed;
-            }
-            co_return std::nullopt;
-        }
-        input_.commit(count);
+        if (!co_await readMore()) co_return std::nullopt;
     }
+}
+
+net::Awaitable<ParseResult> HttpSession::readBodyPiece(std::string& out) {
+    out.clear();
+    for (;;) {
+        const auto result = parser_.next(input_, out, IncomingBody::kSliceBytes - out.size());
+        if (result == ParseResult::BodyReady) {
+            if (out.size() == IncomingBody::kSliceBytes || !input_.readableBytes())
+                co_return result;
+            continue;
+        }
+        if (result != ParseResult::NeedMore) {
+            if (result == ParseResult::Complete && !out.empty()) co_return ParseResult::BodyReady;
+            if (result != ParseResult::Complete && stop_reason_ == StopReason::None)
+                stop_reason_ = StopReason::ProtocolError;
+            co_return result;
+        }
+        // Never wait for more input before writing a decoded prefix already in hand.
+        if (!out.empty()) co_return ParseResult::BodyReady;
+        if (send_continue_) {
+            send_continue_ = false;
+            armReadDeadline();
+            net::ErrorCode error;
+            constexpr std::string_view ack{"HTTP/1.1 100 Continue\r\n\r\n"};
+            co_await transport_.writeAll(net::asio::buffer(ack), error);
+            deadline_->disarm();
+            if (error) {
+                closeInExecutor(StopReason::PeerClosed);
+                co_return ParseResult::BadRequest;
+            }
+        }
+        if (!co_await readMore()) co_return ParseResult::BadRequest;
+    }
+}
+
+net::Awaitable<bool> HttpSession::readMore() {
+    const auto room = limits_.max_buffer_bytes - input_.readableBytes();
+    const auto n = std::min(limits_.read_chunk_bytes, room);
+    if (n == 0) {
+        closeInExecutor(StopReason::ResourceLimit);
+        co_return false;
+    }
+    auto writable = input_.prepare(n).first(n);
+    armReadDeadline();
+    reading_ = true;
+    const auto cleanup = runtime::makeScopeExit([this] {
+        reading_ = false;
+        deadline_->disarm();
+    });
+    net::ErrorCode error;
+    const auto count = co_await transport_.readSome(net::asio::buffer(writable.data(), n), error);
+    input_.commit(count);
+    if (error || count == 0) {
+        if (transport_.usesTls() && error != net::asio::error::eof) {
+            graceful_tls_close_ = false;
+            closeInExecutor(StopReason::TlsTransportError);
+        } else if (stop_reason_ == StopReason::None) {
+            stop_reason_ = StopReason::PeerClosed;
+        }
+        co_return false;
+    }
+    co_return true;
 }
 
 net::Awaitable<void> HttpSession::writeResponse(const HttpResponse& response, bool head_request) {
@@ -396,8 +468,8 @@ net::Awaitable<void> HttpSession::writeResponse(const HttpResponse& response, bo
     const auto remove_buffered = runtime::makeScopeExit(
         [this, size = bytes.size()] { observability_->metrics().removeOutputBufferBytes(size); });
     net::ErrorCode error;
-    co_await net::asio::async_write(socket_, net::asio::buffer(bytes),
-                                    net::asio::redirect_error(net::use_awaitable, error));
+    co_await transport_.writeAll(net::asio::buffer(bytes), error);
+    if (error && transport_.usesTls()) closeInExecutor(StopReason::TlsTransportError);
     if (error && stop_reason_ == StopReason::None) {
         stop_reason_ = StopReason::PeerClosed;
     }
@@ -409,8 +481,8 @@ net::Awaitable<bool> HttpSession::writeDownstream(std::string bytes) {
     const auto remove_buffered = runtime::makeScopeExit(
         [this, size = bytes.size()] { observability_->metrics().removeOutputBufferBytes(size); });
     net::ErrorCode error;
-    co_await net::asio::async_write(socket_, net::asio::buffer(bytes),
-                                    net::asio::redirect_error(net::use_awaitable, error));
+    co_await transport_.writeAll(net::asio::buffer(bytes), error);
+    if (error && transport_.usesTls()) closeInExecutor(StopReason::TlsTransportError);
     if (error) {
         if (stop_reason_ == StopReason::None) {
             stop_reason_ = StopReason::PeerClosed;
@@ -421,13 +493,13 @@ net::Awaitable<bool> HttpSession::writeDownstream(std::string bytes) {
 }
 
 net::Awaitable<void> HttpSession::writeParserError(ParseResult result) {
-    co_await writeResponse(makeErrorResponse(result), false);
+    co_await writeResponse(makeRequestError(result), false);
 }
 
 void HttpSession::armReadDeadline() {
     StopReason reason = StopReason::HeaderTimeout;
     auto timeout = limits_.header_timeout;
-    if (parser_.state() == ParseState::Body) {
+    if (parser_.readingBody()) {
         reason = StopReason::BodyTimeout;
         timeout = limits_.body_timeout;
     } else if (served_request_ && parser_.state() == ParseState::RequestLine &&
@@ -449,6 +521,10 @@ void HttpSession::stopInExecutor(StopReason reason) {
 
 void HttpSession::beginDrainInExecutor() {
     if (state_ == SessionState::Closing || state_ == SessionState::Closed) {
+        return;
+    }
+    if (state_ == SessionState::Created || handshaking_) {
+        closeInExecutor(StopReason::ServerShutdown);
         return;
     }
     state_ = SessionState::Draining;
@@ -476,9 +552,9 @@ void HttpSession::closeInExecutor(StopReason reason) {
     current_proxy_.reset();
 
     net::ErrorCode ignored;
-    socket_.cancel(ignored);
-    socket_.shutdown(net::tcp::socket::shutdown_both, ignored);
-    socket_.close(ignored);
+    transport_.socket().cancel(ignored);
+    transport_.socket().shutdown(net::tcp::socket::shutdown_both, ignored);
+    transport_.socket().close(ignored);
 
     state_ = SessionState::Closed;
     if (!close_recorded_) {
@@ -509,7 +585,8 @@ HttpServer::HttpServer(net::asio::io_context& context, net::ListenConfig config,
 
 HttpServer::HttpServer(net::asio::io_context& context, net::ListenConfig config,
                        RouterConfig router_config, SessionLimits limits,
-                       std::shared_ptr<Observability> observability)
+                       std::shared_ptr<Observability> observability,
+                       std::shared_ptr<net::DownstreamTlsContext> tls)
     : registry_(std::make_shared<SessionRegistry>(limits.max_connections)),
       observability_(observability ? std::move(observability) : std::make_shared<Observability>()),
       drain_timer_(context) {
@@ -529,16 +606,15 @@ HttpServer::HttpServer(net::asio::io_context& context, net::ListenConfig config,
     listener_ = std::make_shared<net::Listener>(
         context, endpoint, config.backlog,
         [router = std::move(router), limits, registry = registry_, observability = observability_,
-         next_session_id](net::tcp::socket socket) {
+         next_session_id, tls = std::move(tls)](net::tcp::socket socket) {
             const auto id = next_session_id->fetch_add(1, std::memory_order_relaxed);
             auto session = std::make_shared<HttpSession>(std::move(socket), router, registry,
-                                                         observability, id, limits);
+                                                         observability, id, limits, tls);
             if (registry->tryAdd(id, session)) {
                 observability->metrics().connectionAccepted();
                 session->start();
             } else {
-                net::ErrorCode ignored;
-                socket.close(ignored);
+                // The unregistered session owns and closes the accepted socket on destruction.
                 registry->recordRejected(StopReason::ResourceLimit);
                 observability->metrics().connectionRejected("resource_limit");
             }

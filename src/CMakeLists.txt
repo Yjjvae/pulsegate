@@ -57,6 +57,7 @@ target_sources(
   PRIVATE
     net/buffer.cpp
     net/deadline.cpp
+    net/downstream_transport.cpp
     net/endpoint.cpp
     net/listener.cpp
     net/resolve_operation.cpp
@@ -71,6 +72,9 @@ target_link_libraries(
   pulsegate_net
   PUBLIC
     PulseGate::runtime
+  PRIVATE
+    OpenSSL::SSL
+    OpenSSL::Crypto
 )
 
 add_library(pulsegate_http STATIC)

@@ -99,7 +99,8 @@ pulsegate::http::SessionLimits sessionLimitsFromConfig(
     return limits;
 }
 
-int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path) {
+int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path,
+        std::shared_ptr<pulsegate::net::DownstreamTlsContext> tls) {
     pulsegate::runtime::AsioRuntime runtime(loaded.server.io_threads);
     std::shared_ptr<pulsegate::http::ConfigManager> manager;
     if (!path.empty()) {
@@ -154,7 +155,8 @@ int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path
                         co_return co_await proxy(context, std::move(request));
                     },
                     .shared_rate_limit = route.shared_rate_limit,
-                    .shared_check = shared_check},
+                    .shared_check = shared_check,
+                    .streams_request_body = true},
                 route.rate_limit);
         };
         add(pulsegate::http::HttpMethod::Get);
@@ -166,9 +168,9 @@ int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path
     const pulsegate::net::ListenConfig listen{
         .host = loaded.server.listen_host,
         .port = static_cast<std::uint16_t>(loaded.server.listen_port)};
-    pulsegate::http::HttpServer server(runtime.context(), listen,
-                                       pulsegate::http::RouterConfig{std::move(router)},
-                                       sessionLimitsFromConfig(loaded.server), observability);
+    pulsegate::http::HttpServer server(
+        runtime.context(), listen, pulsegate::http::RouterConfig{std::move(router)},
+        sessionLimitsFromConfig(loaded.server), observability, std::move(tls));
     const auto endpoint = server.localEndpoint();
     const auto graceful_shutdown = loaded.server.graceful_shutdown;
     std::cout << "PulseGate listening on " << endpoint.address().to_string() << ':'
@@ -273,11 +275,13 @@ int main(int argc, char* argv[]) {
         } else {
             config = loader.loadFromFile(options.path);
         }
+        auto tls =
+            config.server.tls ? pulsegate::net::loadDownstreamTls(*config.server.tls) : nullptr;
         if (options.check_only) {
             std::cout << "Configuration valid: " << options.path.string() << '\n';
             return 0;
         }
-        return run(config, options.path);
+        return run(config, options.path, std::move(tls));
     } catch (const std::exception& error) {
         std::cerr << "PulseGate failed: " << error.what() << '\n';
         return 1;

@@ -242,6 +242,18 @@ logging: {{level: critical}}
                 self.assertIn(flag.split("=")[0], result.stderr)
                 self.assertIn(field, result.stderr)
 
+    def test_chunked_local_roundtrip_and_keepalive(self):
+        self.serve("logging: {level: critical}\n")
+        with closing(http.client.HTTPConnection("127.0.0.1",self.port, timeout=3)) as client:
+            client.request("POST", "/echo", body=iter([b"a\x00", b"b", b"xyz"]), encode_chunked=True)
+            with client.getresponse() as reply:
+                self.assertEqual((reply.status, reply.read()), (200, b"a\x00bxyz"))
+            same = client.sock
+            client.request("GET", "/healthz")
+            with client.getresponse() as reply:
+                self.assertEqual((reply.status, reply.read()), (200, b"ok\n"))
+            self.assertIs(same, client.sock)
+
     def test_global_limit_runs_before_matching(self):
         self.serve("global_rate_limit: {requests_per_second: 0.01, burst: 1, per_client: true}\n")
         self.assertEqual(self.get("/missing")[0], 404)

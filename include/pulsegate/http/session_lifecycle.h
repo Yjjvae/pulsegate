@@ -25,6 +25,10 @@ enum class StopReason {
     ServerShutdown,
     ResourceLimit,
     InternalError,
+    TlsHandshakeFailed,
+    TlsHandshakeTimeout,
+    TlsTransportError,
+    TlsShutdownTimeout,
 };
 
 [[nodiscard]] const char* toString(StopReason reason) noexcept;

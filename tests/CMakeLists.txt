@@ -62,6 +62,14 @@ add_test(
 )
 set_tests_properties(ConfigCliTest PROPERTIES TIMEOUT 30)
 
+find_program(OPENSSL_CLI openssl REQUIRED)
+add_test(
+  NAME HttpsCliTest
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/integration/https_cli_test.py"
+          "$<TARGET_FILE:pulsegate>" "${OPENSSL_CLI}"
+)
+set_tests_properties(HttpsCliTest PROPERTIES TIMEOUT 60)
+
 # Check the generated target graph even in incremental builds with stale binaries.
 foreach(target IN ITEMS pulsegate_sync_server pulsegate_sync_baseline pulsegate_static_files pulsegate_example_tests)
   if(PULSEGATE_BUILD_EXAMPLES AND NOT TARGET ${target})

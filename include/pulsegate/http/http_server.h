@@ -13,6 +13,7 @@
 #include "pulsegate/http/router.h"
 #include "pulsegate/http/session_lifecycle.h"
 #include "pulsegate/net/deadline.h"
+#include "pulsegate/net/downstream_transport.h"
 #include "pulsegate/net/endpoint.h"
 #include "pulsegate/net/listener.h"
 
@@ -41,7 +42,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
     HttpSession(net::tcp::socket socket, std::shared_ptr<Router> router,
                 std::shared_ptr<SessionRegistry> registry,
                 std::shared_ptr<Observability> observability, SessionId id,
-                SessionLimits limits = {});
+                SessionLimits limits = {}, std::shared_ptr<net::DownstreamTlsContext> tls = {});
 
     void start();
     void stop(StopReason reason = StopReason::ServerShutdown);
@@ -53,6 +54,8 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
    private:
     net::Awaitable<void> run();
     net::Awaitable<std::optional<HttpRequest>> readRequest();
+    net::Awaitable<bool> readMore();
+    net::Awaitable<ParseResult> readBodyPiece(std::string& out);
     net::Awaitable<void> writeResponse(const HttpResponse& response, bool head_request);
     net::Awaitable<bool> writeDownstream(std::string bytes);
     net::Awaitable<void> writeParserError(ParseResult result);
@@ -61,7 +64,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
     void beginDrainInExecutor();
     void closeInExecutor(StopReason reason);
 
-    net::tcp::socket socket_;
+    net::DownstreamTransport transport_;
     std::shared_ptr<Router> router_;
     SessionLimits limits_;
     net::Buffer input_;
@@ -74,6 +77,9 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
     SessionState state_{SessionState::Created};
     StopReason stop_reason_{StopReason::None};
     bool reading_{false};
+    bool send_continue_{false};
+    bool handshaking_{false};
+    bool graceful_tls_close_{false};
     net::asio::cancellation_signal quota_cancel_;
     bool served_request_{false};
     bool close_recorded_{false};
@@ -85,7 +91,8 @@ class HttpServer {
     HttpServer(net::asio::io_context& context, net::ListenConfig config,
                RequestHandler handler = {}, SessionLimits limits = {});
     HttpServer(net::asio::io_context& context, net::ListenConfig config, RouterConfig router,
-               SessionLimits limits = {}, std::shared_ptr<Observability> observability = {});
+               SessionLimits limits = {}, std::shared_ptr<Observability> observability = {},
+               std::shared_ptr<net::DownstreamTlsContext> tls = {});
 
     void start();
     void stop();
