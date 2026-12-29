@@ -5,7 +5,34 @@
 
 ## [Unreleased]
 
-以下变更已进入 `main`，尚未发布新版本。构建版本字符串为 `2.0.0`；正式发布须通过发布清单并标记对应提交，请用 Git 提交区分未发布构建与正式标签。
+## [2.1.0]
+
+本节记录 v2.1.0 的候选变更，不代替最终发布验收。正式发布状态、制品及精确提交以对应发布标签为准。
+
+### Added
+
+- 可选下游 HTTPS 终止，支持 TLS 1.2+ 和 HTTP/1.1 ALPN；明文 HTTP 默认行为不变，上游仍为 HTTP。新增 Compose 与 Kubernetes HTTPS 配置示例。证书、私钥由部署方提供，见[配置与部署](docs/https.md)。
+- 支持 HTTP/1.1 分块请求正文、受限的 `Expect: 100-continue` 与有界流式代理上传；大定长请求不再必须完整缓冲后才转发。严格校验请求定界与正文上限，合法 trailer 校验后丢弃；不自动重放流式上传。
+- 新增 Kubernetes 双副本静态部署示例和版本化配置、探针、滚动更新与排空入口；可复用 Redis 共享限流，已有[容量](docs/benchmarks/p72-kubernetes-capacity.md)和[配额](docs/benchmarks/p73-kubernetes-redis-quota.md)的历史限定实测记录。
+
+### Changed
+
+- 下游 socket 开启 TCP_NODELAY，上游响应读取窗口调整至 16 KiB；合法定长响应保留 Content-Length，其他响应沿用适用的增量定界策略。
+- 上游池及连接使用独立的 strand；每端点总连接及空闲连接上限支持 SIGHUP 热更新。热更新边界不扩展到路由、证书或限流配置。
+
+### Fixed
+
+- 上游复用连接发送前检查已失效的空闲 socket；若未发请求字节且检测到失效，在原事务期限内可重新建立物理连接，不新增已发送请求的重放。
+- 分块及定长上传完成边界、非法定界、截断与取消等路径的解析和连接清理，拒绝后的未读正文不作为下一请求。
+
+### Known limitations
+
+- 不支持 HTTP/2、WebSocket、CONNECT、上游 HTTPS、mTLS 与 SNI 多证书。
+- 当前部署示例不是 HA 控制面或生产 Redis HA 方案；未证明任意负载下的吞吐及零中断。证书轮换需要实例替换，详见[迁移说明](docs/config-migration.md)。
+
+## [2.0.0] - 2026-12-27
+
+[正式源码发布](https://github.com/Yjjvae/pulsegate/releases/tag/v2.0.0)及其实际限定范围见[v2.0 技术复盘](docs/release-v2.0.md)。该发布未提供预构建镜像。
 
 ### Removed
 

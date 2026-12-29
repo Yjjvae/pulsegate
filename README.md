@@ -1,10 +1,10 @@
 # PulseGate
 
-PulseGate 是基于 C++20 和 Boost.Asio 的 HTTP/1.1 反向代理网关。它按路径前缀转发请求，使用轮询、健康检查和熔断选择上游，通过连接池复用 TCP 连接。响应按块转发，慢客户端写完当前帧后网关才继续读取上游。
+PulseGate 是基于 C++20 和 Boost.Asio 的 HTTP/1.1 反向代理网关。它按路径前缀转发请求，使用轮询、健康检查和熔断选择上游，通过连接池复用 TCP 连接。合法定长响应保留 Content-Length，其他正文增量转发；慢客户端写完当前帧后网关才继续读取上游。
 
-默认可以单实例运行。多实例需要共享路由额度时，可选用 Redis + Lua。默认入口为明文 HTTP，可显式启用[下游 HTTPS 终止](docs/https.md)，上游仍为 HTTP。网关不缓存响应，暂不支持 WebSocket Upgrade 和分块请求体。
+默认可以单实例运行。多实例需要共享路由额度时，可选用 Redis + Lua。默认入口为明文 HTTP，可显式启用[下游 HTTPS 终止](docs/https.md)，上游仍为 HTTP。支持 HTTP/1.1 分块请求体和有界流式代理上传。网关不缓存响应，暂不支持 WebSocket Upgrade、HTTP/2 或上游 HTTPS。
 
-**版本说明**　本页对应 `main`，构建版本字符串为 `2.0.0`；正式版本以通过发布清单的[发布标签](https://github.com/Yjjvae/pulsegate/releases)为准。相较 v1.0.0，主线已移除旧启动参数、静态文件路由和响应缓存。升级前请查看[变更记录](CHANGELOG.md)和[迁移说明](docs/config-migration.md)。
+**版本说明**　本页对应 `main`，构建版本字符串为 `2.1.0`；正式版本以通过发布清单的[发布标签](https://github.com/Yjjvae/pulsegate/releases)为准。相较 v1.0.0，主线已移除旧启动参数、静态文件路由和响应缓存。升级前请查看[变更记录](CHANGELOG.md)和[迁移说明](docs/config-migration.md)。
 
 ## 用 Docker 跑通一次代理请求
 
@@ -20,7 +20,7 @@ docker compose logs --tail=10 gateway
 
 第一条请求由网关直接返回 `alive`。第二条请求经过代理，预期得到 HTTP 200 和正文 `hello from mock upstream`。多次请求可从访问日志的 `upstream` 字段核对实际选中的端点。只测存活接口无法验证代理链路。
 
-结束演示时运行 `docker compose down`。配置挂载、DNS 与端口排错见 [Docker 指南](docs/docker-quickstart.md)。
+结束演示时运行 `docker compose down`。配置挂载、DNS 与端口排错见 [Docker 指南](docs/docker-quickstart.md)；需要 HTTPS 时使用[独立的 TLS 配置变体](docs/https.md#container-deployment)。
 
 ## 从源码构建
 
@@ -60,5 +60,5 @@ ctest --preset debug --output-on-failure --no-tests=error
 - [运行行为](docs/gateway.md)涵盖请求路径、连接复用、超时、故障转移和共享限流。
 - [指标说明](docs/metrics.md)区分排队、建连与代理总耗时。[故障复盘](docs/incident-reviews.md)记录复现条件、根因和修复依据。
 - [压测方法](benchmarks/README.md)区分本地健康检查和实际代理流量。[实验报告索引](docs/README.md#实验报告)按验证目标组织结果。
-- [Kubernetes 双副本部署示例](deploy/kubernetes/README.md)（P7.1，静态配置；不代表生产集群验收）。
+- [Kubernetes 双副本部署示例](deploy/kubernetes/README.md)（含可选 HTTPS）；[双节点容量](docs/benchmarks/p72-kubernetes-capacity.md)及[共享配额](docs/benchmarks/p73-kubernetes-redis-quota.md)为历史限定实测，不代表本次制品的生产集群验收。
 - [贡献约定](CONTRIBUTING.md)说明分支、提交和 PR 规范。[文档索引](docs/README.md)汇总开发、部署、规划与历史记录。
