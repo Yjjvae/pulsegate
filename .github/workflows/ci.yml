@@ -275,6 +275,35 @@ jobs:
           grep -E '^pulsegate_proxy_duration_seconds_count [1-9][0-9]*$' "$body"
           /usr/bin/python3 -B deploy/monitoring/validate_dashboard.py --metrics "$body"
 
+      - name: Validate HTTPS variant with the same built gateway
+        run: |
+          set -euo pipefail
+          PULSEGATE_TLS_DIR=$(mktemp -d)
+          export PULSEGATE_TLS_DIR
+          body=$(mktemp)
+          trap 'rm -f -- "$body" "$PULSEGATE_TLS_DIR/fullchain.pem" "$PULSEGATE_TLS_DIR/privkey.pem"; rmdir -- "$PULSEGATE_TLS_DIR"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -sha256 \
+            -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 \
+            -keyout "$PULSEGATE_TLS_DIR/privkey.pem" -out "$PULSEGATE_TLS_DIR/fullchain.pem"
+          sudo chgrp 10001 "$PULSEGATE_TLS_DIR" "$PULSEGATE_TLS_DIR/privkey.pem"
+          chmod 0750 "$PULSEGATE_TLS_DIR"
+          chmod 0640 "$PULSEGATE_TLS_DIR/privkey.pem"
+          chmod 0644 "$PULSEGATE_TLS_DIR/fullchain.pem"
+          c() { docker compose -f compose.yaml -f compose.https.yaml "$@"; }
+          c config --format json | /usr/bin/python3 -c 'import json,sys; g=json.load(sys.stdin)["services"]["gateway"]; p,=g["ports"]; assert (p["host_ip"],str(p["published"]),p["target"])==("127.0.0.1","8443",8080); mounts={v["target"]:v for v in g["volumes"]}; assert mounts["/etc/pulsegate/config.yaml"]["source"].endswith("/config/pulsegate.https.yaml"); assert mounts["/etc/pulsegate/config.yaml"]["read_only"] and mounts["/etc/pulsegate-tls"]["read_only"]'
+          gateway_id=$(docker inspect --format '{{.Image}}' "$(docker compose ps -q gateway)")
+          c run --rm --no-deps -T gateway --check-config /etc/pulsegate/config.yaml
+          /usr/bin/python3 -c 'import yaml; print(yaml.safe_load(open("deploy/kubernetes/https/configmap.yaml"))["data"]["config.yaml"], end="")' |
+            c run --rm --no-deps -T gateway --check-config /dev/stdin
+          c up -d --no-build --wait
+          test "$(docker inspect --format '{{.Image}}' "$(c ps -q gateway)")" = "$gateway_id"
+          curl --noproxy '*' --fail --silent --show-error --retry 5 --retry-connrefused --max-time 4 \
+            --cacert "$PULSEGATE_TLS_DIR/fullchain.pem" https://127.0.0.1:8443/readyz
+          status=$(curl --noproxy '*' --silent --show-error --max-time 4 --http1.1 \
+            --cacert "$PULSEGATE_TLS_DIR/fullchain.pem" -o "$body" -w '%{http_code}' https://127.0.0.1:8443/api/hello)
+          test "$status" = 200
+          printf 'hello from mock upstream\n' | cmp - "$body"
+
       - name: Clean up demo
         if: always() && steps.demo.outcome != 'skipped'
         run: |
