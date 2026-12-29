@@ -378,9 +378,15 @@ class HttpsCliTest(unittest.TestCase):
                     self.raw().close()
                 except ConnectionRefusedError:
                     break
+                except ConnectionResetError:
+                    # Closing the acceptor can reset a connection racing with shutdown.
+                    # A reset alone is not proof the listener has stopped: keep probing
+                    # until a new connection is refused or the deadline expires.
+                    pass
                 time.sleep(0.01)
             else:
                 self.fail("listener did not stop accepting on drain")
+            self.assertIsNone(self.proc.poll(), "gateway exited before the held upstream reply")
             backend.release.set()
             with http.client.HTTPResponse(s) as response:
                 response.begin()
