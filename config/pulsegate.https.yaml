@@ -1,0 +1,36 @@
+# HTTPS demo config. Certificate files are mounted read-only; never commit keys.
+server:
+  listen_host: 0.0.0.0
+  listen_port: 8080
+  io_threads: 2
+  idle_timeout_ms: 30000
+  header_timeout_ms: 5000
+  body_timeout_ms: 30000
+  graceful_shutdown_ms: 15000
+  max_connections: 20000
+  max_header_bytes: 16384
+  max_body_bytes: 1048576
+  tls:
+    certificate_chain_file: /etc/pulsegate/tls/fullchain.pem
+    private_key_file: /etc/pulsegate/tls/privkey.pem
+    handshake_timeout_ms: 5000
+
+routes:
+  - path_prefix: /api/
+    upstream: demo
+
+upstreams:
+  - name: demo
+    endpoints:
+      - upstream-a:9000
+      - upstream-b:9000
+    connect_timeout_ms: 300
+    response_timeout_ms: 2000
+    downstream_write_timeout_ms: 5000
+    max_connections_per_endpoint: 64
+    # Omit to retain min(8, max_connections_per_endpoint).
+    max_idle_connections_per_endpoint: 8
+
+logging:
+  level: info
+  format: json

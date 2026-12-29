@@ -63,6 +63,10 @@ k get pods -l app.kubernetes.io/name=pulsegate -o jsonpath='{range .items[*]}{.m
 
 `--check-config` 只证明配置解析合法，不证明镜像、网络和上游可用；Pod Running 或 rollout status 成功也不是业务验收。通过隔离集群内客户端逐个请求两个网关 Pod 的 IP 及 `pulsegate:8080` Service 的 `/api/hello`，每次必须收到完整 HTTP 200 与精确正文 `hello from mock upstream\n`。检查 mock 的独立可达性。仅临时人工检查可对 Service 使用回环 `kubectl port-forward --address 127.0.0.1 service/pulsegate 18080:8080`；port-forward 会绑定一个选中 Pod，**不是**实际 Service 负载均衡路径，不用来判定多副本切换。不得开放公网端口。
 
+## 可选 HTTPS
+
+需要 TLS 终止时使用 [HTTPS 变体](../../docs/https.md#container-deployment)。它不修改默认明文示例，复用原 Deployment 与 Service，并在独立的部署副本中切换证书、配置和三种探针。不要将协议不同的 Pod 混入一个 Service，也不要把本地演示标签用于正式镜像分发。
+
 ## 滚动更新和回退
 
 - 保存每版明确的源码 SHA、实际镜像 ID/摘要、配置内容 SHA、ConfigMap 名称和 Deployment revision。保留前一已验证配对镜像和配置对象。

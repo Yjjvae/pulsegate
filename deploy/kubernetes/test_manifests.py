@@ -114,6 +114,34 @@ class ManifestTest(unittest.TestCase):
                     self.assertTrue(container["resources"][bound]["cpu"])
                     self.assertTrue(container["resources"][bound]["memory"])
 
+    def test_https_variant_preserves_base_and_mounts_certificates(self):
+        (tls_configmap,) = manifests("https/configmap.yaml")
+        self.assertIs(tls_configmap["immutable"], True)
+        self.assertNotEqual(tls_configmap["metadata"]["name"], self.configmap["metadata"]["name"])
+        config = yaml.safe_load(tls_configmap["data"]["config.yaml"])
+        tls = config["server"].pop("tls")
+        self.assertEqual(self.config, config)
+        (patch,) = manifests("https/deployment.patch.yaml")
+        pod = patch["spec"]["template"]["spec"]
+        self.assertEqual({"fsGroup": 10001}, pod["securityContext"])
+        (gateway,) = pod["containers"]
+        self.assertEqual("gateway", gateway["name"])
+        self.assertNotIn("image", gateway)
+        for name in ("startupProbe", "readinessProbe", "livenessProbe"):
+            self.assertEqual({"httpGet": {"scheme": "HTTPS"}}, gateway[name])
+        self.assertEqual([{"name": "tls", "mountPath": "/etc/pulsegate/tls", "readOnly": True}],
+                         gateway["volumeMounts"])
+        config_volume, tls_volume = pod["volumes"]
+        self.assertEqual({"name": "config", "configMap": {"name": tls_configmap["metadata"]["name"]}},
+                         config_volume)
+        self.assertEqual("tls", tls_volume["name"])
+        self.assertEqual("pulsegate-tls-v1", tls_volume["secret"]["secretName"])
+        self.assertEqual(0o440, tls_volume["secret"]["defaultMode"])
+        items = {item["key"]: "/etc/pulsegate/tls/" + item["path"]
+                 for item in tls_volume["secret"]["items"]}
+        self.assertEqual({"tls.crt": tls["certificate_chain_file"],
+                          "tls.key": tls["private_key_file"]}, items)
+
     def test_demo_image_refs_are_explicit_and_local(self):
         for deployment, image in (
             (self.deployment, "pulsegate-gateway:p7-demo-v1"),
