@@ -1,6 +1,7 @@
 include(FetchContent)
 
 find_package(Threads REQUIRED)
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
 
 # Boost.System has been header-only since Boost 1.69. Boost 1.89 removed its
 # compatibility binary, so requiring the "system" component breaks on valid

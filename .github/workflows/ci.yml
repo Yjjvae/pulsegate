@@ -67,7 +67,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake g++ ninja-build clang libboost-dev redis-server
+            cmake g++ ninja-build clang libboost-dev libssl-dev openssl redis-server
 
       - name: Configure
         env:
@@ -107,7 +107,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build clang libboost-dev redis-server
+            cmake ninja-build clang libboost-dev libssl-dev openssl redis-server
 
       - name: Configure
         run: >
@@ -144,7 +144,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build clang libboost-dev redis-server
+            cmake ninja-build clang libboost-dev libssl-dev openssl redis-server
 
       - name: Configure
         run: >
@@ -180,7 +180,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build clang clang-format clang-tidy libboost-dev redis-server
+            cmake ninja-build clang clang-format clang-tidy libboost-dev libssl-dev openssl redis-server
 
       - name: Check formatting
         run: |

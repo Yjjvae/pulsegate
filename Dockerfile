@@ -13,6 +13,7 @@ RUN apt-get update \
         cmake \
         git \
         libboost-dev \
+        libssl-dev \
         ninja-build \
     && rm -rf /var/lib/apt/lists/*
 
@@ -32,7 +33,7 @@ FROM ubuntu:24.04 AS runtime
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3t64 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 pulsegate \
     && useradd --system --uid 10001 --gid pulsegate \
