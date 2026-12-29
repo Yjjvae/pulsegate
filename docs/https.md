@@ -29,7 +29,7 @@ server:
 
 使用 Compose v2.24.4+ 的[HTTPS 覆盖文件](../compose.https.yaml)，复用默认演示的 runtime 和两个 mock 上游。不修改原 `compose.yaml`。HTTPS 变体仅映射宿主机 `127.0.0.1:8443` 到容器 TLS 监听端口 8080；覆盖文件会替换而不是追加原端口映射。仅用于隔离演示，确认项目名与端口未被占用。
 
-先在仓库外准备绝对路径 `PULSEGATE_TLS_DIR`，其内含证书链 `fullchain.pem`（包含客户端所用名称/IP 的 SAN）和非交互私钥 `privkey.pem`，并让运行用户 UID/GID 10001 能遍历目录、读取文件。Linux 上可在专用证书目录令组为 10001、目录权限 0750、私钥权限 0640；不扩大到全员可读。使用 rootless/user namespace 时核对实际映射。客户端 CA 文件应独立提供，不能简单关闭证书校验。
+两个容器变体都将证书目录单独挂载为 `/etc/pulsegate-tls`，避免 Kubernetes ConfigMap 与 Secret 的嵌套挂载；上方通用 YAML 示例不限制部署时选取的绝对路径。先在仓库外准备绝对路径 `PULSEGATE_TLS_DIR`，其内含证书链 `fullchain.pem`（包含客户端所用名称/IP 的 SAN）和非交互私钥 `privkey.pem`，并让运行用户 UID/GID 10001 能遍历目录、读取文件。Linux 上可在专用证书目录令组为 10001、目录权限 0750、私钥权限 0640；不扩大到全员可读。使用 rootless/user namespace 时核对实际映射。客户端 CA 文件应独立提供，不能简单关闭证书校验。
 
 ```bash
 : "${PULSEGATE_TLS_DIR:?Set the absolute certificate directory}"

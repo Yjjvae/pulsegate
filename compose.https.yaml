@@ -7,7 +7,7 @@ services:
       - ./config/pulsegate.https.yaml:/etc/pulsegate/config.yaml:ro
       - type: bind
         source: ${PULSEGATE_TLS_DIR:?Set an absolute directory containing fullchain.pem and privkey.pem}
-        target: /etc/pulsegate/tls
+        target: /etc/pulsegate-tls
         read_only: true
         bind:
           create_host_path: false

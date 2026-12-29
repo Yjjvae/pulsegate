@@ -17,7 +17,7 @@ spec:
               scheme: HTTPS
           volumeMounts:
             - name: tls
-              mountPath: /etc/pulsegate/tls
+              mountPath: /etc/pulsegate-tls
               readOnly: true
       volumes:
         - name: config

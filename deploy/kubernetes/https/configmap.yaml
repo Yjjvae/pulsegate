@@ -12,8 +12,8 @@ data:
       max_connections: 1024
       graceful_shutdown_ms: 15000
       tls:
-        certificate_chain_file: /etc/pulsegate/tls/fullchain.pem
-        private_key_file: /etc/pulsegate/tls/privkey.pem
+        certificate_chain_file: /etc/pulsegate-tls/fullchain.pem
+        private_key_file: /etc/pulsegate-tls/privkey.pem
         handshake_timeout_ms: 5000
 
     routes:
