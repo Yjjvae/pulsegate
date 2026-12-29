@@ -67,6 +67,50 @@ class Probe(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class UploadProbe(Probe):
+    """Record actual application bytes, not the time at which request headers arrive."""
+
+    def do_POST(self):
+        self.server.seen.append(self.headers)
+        self.connection.settimeout(4)
+        body = bytearray()
+        try:
+            if self.headers.get("Transfer-Encoding") == "chunked":
+                while True:
+                    line = self.rfile.readline(80)
+                    if not line.endswith(b"\r\n"):
+                        raise EOFError
+                    size = int(line[:-2], 16)
+                    if size == 0:
+                        if self.rfile.readline(80) != b"\r\n":
+                            raise ValueError("unexpected trailer from gateway")
+                        break
+                    if size > 16384:
+                        raise ValueError("oversized upload slice")
+                    data = self.rfile.read(size)
+                    if len(data) != size or self.rfile.read(2) != b"\r\n":
+                        raise EOFError
+                    body.extend(data)
+                    self.server.entered.set()
+            else:
+                remaining = int(self.headers["Content-Length"])
+                while remaining:
+                    data = self.rfile.read(min(4096, remaining))
+                    if not data:
+                        raise EOFError
+                    body.extend(data)
+                    remaining -= len(data)
+                    self.server.entered.set()
+        except (EOFError, OSError, ValueError):
+            self.close_connection = True
+            self.server.incomplete.set()
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 class HttpsCliTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -88,14 +132,18 @@ class HttpsCliTest(unittest.TestCase):
 
     def setUp(self):
         self.config = self.root / "gateway.yaml"
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        # Keep the port reserved while backend() allocates its own ephemeral port.
+        self.listen_reservation = socket.socket()
+        self.addCleanup(self.listen_reservation.close)
+        self.listen_reservation.bind(("127.0.0.1", 0))
+        self.port = self.listen_reservation.getsockname()[1]
         self.proc = None
 
-    def conf(self, *, tls=True, timeout=1000, maximum=8, extra="", key=None, cert=None):
+    def conf(self, *, tls=True, timeout=1000, maximum=8, extra="", key=None, cert=None,
+             body_timeout=30000, body_cap=1048576):
         text = (f"server:\n  listen_host: 127.0.0.1\n  listen_port: {self.port}\n"
-                f"  io_threads: 2\n  max_connections: {maximum}\n  graceful_shutdown_ms: 3000\n")
+                f"  io_threads: 2\n  max_connections: {maximum}\n  graceful_shutdown_ms: 3000\n"
+                f"  body_timeout_ms: {body_timeout}\n  max_body_bytes: {body_cap}\n")
         if tls:
             text += ("  tls:\n"
                      f"    certificate_chain_file: {json.dumps(str(cert or self.cert))}\n"
@@ -130,6 +178,7 @@ class HttpsCliTest(unittest.TestCase):
 
     def start(self, *, tls=True, **options):
         self.config.write_text(self.conf(tls=tls, **options))
+        self.listen_reservation.close()
         self.proc = subprocess.Popen([BINARY, "--config", str(self.config)],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.PIPE)
@@ -146,8 +195,9 @@ class HttpsCliTest(unittest.TestCase):
                 time.sleep(0.015)
         self.fail("gateway failed to start")
 
-    def backend(self):
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Probe)
+    def backend(self, handler=Probe):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server.incomplete = threading.Event()
         server.seen, server.entered, server.release = [], threading.Event(), threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -162,6 +212,124 @@ class HttpsCliTest(unittest.TestCase):
         return (f"upstreams:\n  - name: fixture\n    public_authority: {origin}\n"
                 f"    endpoints: ['127.0.0.1:{backend.server_port}']\n"
                 "routes:\n  - {path_prefix: /probe, upstream: fixture}\n")
+
+    def prove_streaming(self, tls):
+        server = self.backend(UploadProbe)
+        self.start(tls=tls, extra=self.routes(server, "localhost"))
+        with (self.connect() if tls else self.raw()) as sock:
+            for chunked in (False, True):
+                server.entered.clear()
+                framing = ("Transfer-Encoding: chunked\r\nTrailer: Note" if chunked
+                           else f"Content-Length: {len(BODY)}")
+                sock.sendall(f"POST /probe/upload HTTP/1.1\r\nHost: localhost\r\n{framing}\r\n\r\n"
+                             .encode("ascii"))
+                if chunked:
+                    sock.sendall(b"1000;origin=test\r\n" + BODY[:4096] + b"\r\n")
+                else:
+                    sock.sendall(BODY[:4096])
+                # The client does not send the suffix until the real backend has the prefix.
+                self.assertTrue(server.entered.wait(2), "upload is buffered instead of streamed")
+                if chunked:
+                    tail = BODY[4096:]
+                    sock.sendall(f"{len(tail):x}\r\n".encode() + tail + b"\r\n0\r\nNote: end\r\n\r\n")
+                else:
+                    sock.sendall(BODY[4096:])
+                reply = http.client.HTTPResponse(sock)
+                reply.begin()
+                with reply:
+                    self.assertEqual((reply.status, reply.read()), (200, BODY))
+                fields = server.seen[-1]
+                self.assertIsNone(fields.get("Trailer"))
+                self.assertIsNone(fields.get("Note"))
+                self.assertEqual(fields.get("Content-Length"), None if chunked else str(len(BODY)))
+                self.assertEqual(fields.get("Transfer-Encoding"), "chunked" if chunked else None)
+                self.assertEqual(exchange(sock, "GET", "/healthz")[::2], (200, b"ok\n"))
+            if tls:
+                sock.unwrap().close()
+
+    def test_streaming_upload_http(self):
+        self.prove_streaming(False)
+
+    def test_streaming_upload_tls(self):
+        self.prove_streaming(True)
+
+    def test_upload_expectation_is_served_once_after_admission(self):
+        server = self.backend(UploadProbe)
+        self.start(extra=self.routes(server, "localhost"))
+        with self.connect() as sock:
+            sock.sendall(b"POST /probe/upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n"
+                         b"Expect: 100-continue\r\n\r\n")
+            with sock.makefile("rb") as buffered:
+                self.assertEqual(buffered.readline(80), b"HTTP/1.1 100 Continue\r\n")
+                self.assertEqual(buffered.readline(80), b"\r\n")
+            sock.sendall(b"abc")
+            reply = http.client.HTTPResponse(sock)
+            reply.begin()
+            with reply:
+                self.assertEqual((reply.status, reply.read()), (200, b"abc"))
+            self.assertIsNone(server.seen[-1].get("Expect"))
+            sock.unwrap().close()
+        for expectation, host, status in (("other", "localhost", 417),
+                                          ("100-continue", "wrong", 400)):
+            with self.connect() as sock:
+                sock.sendall(f"POST /probe/upload HTTP/1.1\r\nHost: {host}\r\n"
+                             f"Content-Length: 3\r\nExpect: {expectation}\r\n\r\n".encode())
+                with sock.makefile("rb") as buffered:
+                    self.assertTrue(buffered.readline(80).startswith(f"HTTP/1.1 {status} ".encode()))
+        self.assertEqual(len(server.seen), 1)
+
+    def test_partial_upload_discards_lease_without_retry(self):
+        server = self.backend(UploadProbe)
+        self.start(tls=False, extra=self.routes(server, "localhost"))
+        with self.raw() as sock:
+            sock.sendall(b"POST /probe/upload HTTP/1.1\r\nHost: localhost\r\n"
+                         b"Content-Length: 90000\r\n\r\n" + BODY[:4096])
+            self.assertTrue(server.entered.wait(2))
+            sock.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(sock)
+            reply.begin()
+            with reply:
+                self.assertEqual(reply.status, 400)
+                self.assertEqual(reply.getheader("Connection"), "close")
+                reply.read()
+        self.assertTrue(server.incomplete.wait(2))
+        with self.raw() as sock:
+            self.assertEqual(exchange(sock, "POST", "/probe/upload", body=b"recovered")[::2],
+                             (200, b"recovered"))
+        self.assertEqual(len(server.seen), 2)
+
+    def test_streamed_oversize_chunk_stops_before_payload_and_recovers(self):
+        server = self.backend(UploadProbe)
+        self.start(tls=False, extra=self.routes(server, "localhost"), body_cap=8192)
+        with self.raw() as sock:
+            sock.sendall(b"POST /probe/upload HTTP/1.1\r\nHost: localhost\r\n"
+                         b"Transfer-Encoding: chunked\r\n\r\n1000\r\n" + BODY[:4096] + b"\r\n")
+            self.assertTrue(server.entered.wait(2))
+            # No data for the second chunk: the size alone exceeds the remaining budget.
+            sock.sendall(b"1001\r\n")
+            reply = http.client.HTTPResponse(sock)
+            reply.begin()
+            with reply:
+                self.assertEqual(reply.status, 413)
+                self.assertEqual(reply.getheader("Connection"), "close")
+                reply.read()
+        self.assertTrue(server.incomplete.wait(2))
+        with self.raw() as sock:
+            self.assertEqual(exchange(sock, "POST", "/probe/upload", body=b"ok")[::2], (200, b"ok"))
+        self.assertEqual(len(server.seen), 2)
+
+    def test_body_idle_timeout_releases_incomplete_upload(self):
+        server = self.backend(UploadProbe)
+        self.start(tls=False, extra=self.routes(server, "localhost"), body_timeout=900)
+        with self.raw() as sock:
+            sock.sendall(b"POST /probe/upload HTTP/1.1\r\nHost: localhost\r\n"
+                         b"Content-Length: 90000\r\n\r\n" + BODY[:4096])
+            self.assertTrue(server.entered.wait(2))
+            self.assertTrue(server.incomplete.wait(4))
+            self.assertEqual(sock.recv(1), b"")
+        with self.raw() as sock:
+            self.assertEqual(exchange(sock, "POST", "/probe/upload", body=b"ok")[::2], (200, b"ok"))
+        self.assertEqual(len(server.seen), 2)
 
     def test_startup_and_config_check_fail_closed(self):
         bad = self.root / "wrong-key.pem"

@@ -54,6 +54,8 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
    private:
     net::Awaitable<void> run();
     net::Awaitable<std::optional<HttpRequest>> readRequest();
+    net::Awaitable<bool> readMore();
+    net::Awaitable<ParseResult> readBodyPiece(std::string& out);
     net::Awaitable<void> writeResponse(const HttpResponse& response, bool head_request);
     net::Awaitable<bool> writeDownstream(std::string bytes);
     net::Awaitable<void> writeParserError(ParseResult result);
@@ -75,6 +77,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
     SessionState state_{SessionState::Created};
     StopReason stop_reason_{StopReason::None};
     bool reading_{false};
+    bool send_continue_{false};
     bool handshaking_{false};
     bool graceful_tls_close_{false};
     net::asio::cancellation_signal quota_cancel_;

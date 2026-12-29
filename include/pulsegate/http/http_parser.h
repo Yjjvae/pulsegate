@@ -38,7 +38,8 @@ enum class ParseResult {
     BadRequest,
     HeaderTooLarge,
     BodyTooLarge,
-    UnsupportedTransferEncoding
+    UnsupportedTransferEncoding,
+    ExpectationFailed
 };
 
 class HttpParser {
@@ -64,6 +65,11 @@ class HttpParser {
     [[nodiscard]] const HttpRequest& request() const noexcept;
     [[nodiscard]] ParseState state() const noexcept;
     HttpRequest takeRequest();
+    // Only after HeadersReady when a nonempty/unknown body is pending.
+    HttpRequest takeHeaders();
+    [[nodiscard]] bool expectsContinue() const noexcept {
+        return expect_continue_;
+    }
     void reset();
 
    private:
@@ -80,6 +86,7 @@ class HttpParser {
     std::size_t chunk_remaining_{0};
     std::size_t chunk_metadata_bytes_{0};
     bool chunked_{false};
+    bool expect_continue_{false};
     std::size_t header_bytes_{0};
     std::size_t header_count_{0};
     ParseResult error_result_{ParseResult::BadRequest};

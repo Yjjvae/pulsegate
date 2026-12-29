@@ -155,7 +155,8 @@ int run(const pulsegate::http::Config& loaded, const std::filesystem::path& path
                         co_return co_await proxy(context, std::move(request));
                     },
                     .shared_rate_limit = route.shared_rate_limit,
-                    .shared_check = shared_check},
+                    .shared_check = shared_check,
+                    .streams_request_body = true},
                 route.rate_limit);
         };
         add(pulsegate::http::HttpMethod::Get);

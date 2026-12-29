@@ -238,11 +238,17 @@ HttpRequest HttpParser::takeRequest() {
     return std::move(request_);
 }
 
+HttpRequest HttpParser::takeHeaders() {
+    if (!readingBody()) throw std::logic_error("request body is not pending");
+    return std::move(request_);
+}
+
 void HttpParser::reset() {
     state_ = ParseState::RequestLine;
     request_ = {};
     expected_body_bytes_ = decoded_bytes_ = chunk_remaining_ = chunk_metadata_bytes_ = 0;
     chunked_ = false;
+    expect_continue_ = false;
     header_bytes_ = 0;
     header_count_ = 0;
     error_result_ = ParseResult::BadRequest;
@@ -307,6 +313,14 @@ ParseResult HttpParser::finishHeaders() {
     if (host_count > 1 || (request_.version_major == 1 && request_.version_minor == 1 &&
                            (host_count == 0 || empty_host))) {
         return ParseResult::BadRequest;
+    }
+    const auto expects = request_.headers.values("expect");
+    if (!expects.empty()) {
+        if (expects.size() != 1 || normalizeHeaderName(expects.front()) != "100-continue")
+            return ParseResult::ExpectationFailed;
+        expect_continue_ = request_.version_minor == 1;
+        // The gateway handles this hop's expectation; never forward it upstream.
+        request_.headers.erase("expect");
     }
     const auto transfers = request_.headers.values("transfer-encoding");
     if (!transfers.empty()) {

@@ -22,4 +22,7 @@ struct HttpResponse {
     [[nodiscard]] std::string serialize(bool head_request) const;
 };
 
+enum class ParseResult;
+[[nodiscard]] HttpResponse makeRequestError(ParseResult result);
+
 }  // namespace pulsegate::http
