@@ -66,7 +66,8 @@ kubectl patch --local --type=strategic -f deploy/kubernetes/deployment.yaml \
   --patch-file deploy/kubernetes/https/deployment.patch.yaml -o yaml > "$rendered"
 # This example uses the already prepared mock and Service in a new, dedicated namespace.
 # Refuse to replace an existing Deployment with a different transport protocol.
-test -z "$(k get deployment pulsegate --ignore-not-found -o name)"
+existing=$(k get deployment pulsegate --ignore-not-found -o name)
+test -z "$existing"
 k create secret tls pulsegate-tls-v1 --cert="$PULSEGATE_TLS_DIR/fullchain.pem" \
   --key="$PULSEGATE_TLS_DIR/privkey.pem"
 k patch secret pulsegate-tls-v1 --type=merge -p '{"immutable":true}'
