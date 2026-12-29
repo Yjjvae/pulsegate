@@ -80,7 +80,8 @@ enum class ProxyError {
     Cancelled,
     LocalFailure,
     UnsupportedRequest,
-    InvalidAuthority
+    InvalidAuthority,
+    InvalidUpload
 };
 
 struct ProxyResult {
@@ -144,6 +145,8 @@ class ProxySession : public std::enable_shared_from_this<ProxySession> {
     std::shared_ptr<net::Deadline> total_deadline_;
     std::function<void()> cancel_write_;
     bool writing_{false};
+    bool reading_upload_{false};
+    std::function<void()> cancel_upload_;
     net::Buffer input_;
     HttpResponseParser parser_;
     std::shared_ptr<net::ResolveOperation> lookup_;

@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "pulsegate/http/http_request.h"
+#include "pulsegate/http/http_parser.h"
 #include "pulsegate/http/http_response.h"
 #include "pulsegate/http/observability.h"
 #include "pulsegate/http/rate_limiter.h"
@@ -22,6 +22,14 @@ namespace pulsegate::http {
 
 class HttpSession;
 class ProxySession;
+
+// Session owns the decoder and this source for the duration of a single handle().
+struct IncomingBody {
+    static constexpr std::size_t kSliceBytes = 16 * 1024;
+    std::optional<std::size_t> length;  // absent for chunked input
+    std::function<net::Awaitable<ParseResult>(std::string&)> read;
+    std::function<void()> cancel;
+};
 
 struct RequestContext {
     net::asio::any_io_executor executor;
@@ -40,6 +48,7 @@ struct RequestContext {
     net::asio::cancellation_slot quota_cancel{};
     // Set by the listener only after a successful downstream TLS handshake.
     bool downstream_tls{false};
+    IncomingBody* upload{nullptr};
 };
 
 using HttpHandler = std::function<net::Awaitable<HttpResponse>(RequestContext&, HttpRequest)>;
@@ -54,6 +63,7 @@ struct Route {
     // Providers must honor Asio cancellation and never replay a timed-out debit.
     std::function<net::Awaitable<RateLimitDecision>(std::string, SharedRateLimitConfig)>
         shared_check{};
+    bool streams_request_body{false};
 };
 
 class Router {
