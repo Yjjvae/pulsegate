@@ -155,6 +155,8 @@ std::string_view outcomeName(ProxyError error) {
             return "downstream_cancelled";
         case ProxyError::UnsupportedRequest:
             return "unsupported_request";
+        case ProxyError::InvalidUpload:
+            return "invalid_upload";
         case ProxyError::InvalidAuthority:
             return "invalid_authority";
         case ProxyError::UpstreamTruncated:
@@ -318,10 +320,14 @@ std::string serializeUpstreamRequest(const HttpRequest& request, const UpstreamE
                                         : "\r\nX-Forwarded-Proto: http");
     bytes.append("\r\nX-Request-Id: ");
     bytes.append(context.request_id);
-    bytes.append("\r\nContent-Length: ");
-    bytes.append(std::to_string(request.body.size()));
+    if (context.upload && !context.upload->length) {
+        bytes.append("\r\nTransfer-Encoding: chunked");
+    } else {
+        bytes.append("\r\nContent-Length: ")
+            .append(std::to_string(context.upload ? *context.upload->length : request.body.size()));
+    }
     bytes.append("\r\nConnection: keep-alive\r\n\r\n");
-    bytes.append(request.body);
+    if (!context.upload) bytes.append(request.body);
     return bytes;
 }
 
@@ -370,6 +376,7 @@ HttpResponse makeProxyErrorResponse(ProxyError error) {
             response.reason = "Service Unavailable";
             response.body = "gateway is overloaded\n";
             break;
+        case ProxyError::InvalidUpload:
         case ProxyError::InvalidAuthority:
             response.status_code = 400;
             response.reason = "Bad Request";
@@ -473,6 +480,35 @@ net::Awaitable<ProxyResult> ProxySession::forwardUntil(
         if (sent.error) {
             co_return ProxyResult{
                 .error = errorForStopReason(), .response = {}, .upstream = upstream_};
+        }
+    }
+    if (context.upload) {
+        cancel_upload_ = context.upload->cancel;
+        const auto clear_upload = runtime::makeScopeExit([this] { cancel_upload_ = {}; });
+        for (;;) {
+            std::string part;
+            ParseResult parsed;
+            {
+                reading_upload_ = true;
+                const auto done = runtime::makeScopeExit([this] { reading_upload_ = false; });
+                parsed = co_await context.upload->read(part);
+            }
+            if (stop_reason_ != ProxyStopReason::None)
+                co_return ProxyResult{
+                    .error = errorForStopReason(), .response = {}, .upstream = upstream_};
+            if (parsed != ParseResult::BodyReady && parsed != ParseResult::Complete) {
+                // A partial upload cannot be reused; omit the terminating chunk.
+                co_return ProxyResult{.error = ProxyError::InvalidUpload,
+                                      .response = makeRequestError(parsed),
+                                      .upstream = upstream_};
+            }
+            if (parsed == ParseResult::Complete && context.upload->length) break;
+            auto bytes = context.upload->length ? std::move(part) : chunkFrame(std::move(part));
+            const auto sent = co_await sendRequest(bytes, false);
+            if (sent.error)
+                co_return ProxyResult{
+                    .error = errorForStopReason(), .response = {}, .upstream = upstream_};
+            if (parsed == ParseResult::Complete) break;
         }
     }
     cancel_write_ = context.cancel_downstream_write;
@@ -679,12 +715,13 @@ void ProxySession::cancelInExecutor(ProxyStopReason reason) {
     // A completed transaction may already have returned its transport to the
     // pool. A late cancellation must not close a subsequent user's lease.
     if (state_ == ProxyState::Complete || stop_reason_ != ProxyStopReason::None) return;
-    if (writing_ && reason == ProxyStopReason::TotalTimeout)
+    if ((reading_upload_ || writing_) && reason == ProxyStopReason::TotalTimeout)
         reason = ProxyStopReason::DownstreamTimeout;
     stop_reason_ = reason;
     state_ = ProxyState::Cancelled;
     if (lookup_) lookup_->cancel();
     connection_->cancelAndClose();
+    if (reading_upload_ && cancel_upload_) cancel_upload_();
     if (writing_ && cancel_write_) cancel_write_();
 }
 ProxyError ProxySession::errorForStopReason() const noexcept {
@@ -817,7 +854,8 @@ net::Awaitable<HttpResponse> ReverseProxy::operator()(RequestContext& context,
     const auto deadline = Clock::now() + state_->limits.total_timeout;
     const auto size = state_->upstreams.size();
     const auto start = state_->next.fetch_add(1, std::memory_order_relaxed) % size;
-    const bool safe = request.method == HttpMethod::Get || request.method == HttpMethod::Head;
+    const bool safe = !context.upload &&
+                      (request.method == HttpMethod::Get || request.method == HttpMethod::Head);
     std::optional<ProxyResult> result;
     bool circuit_rejected = false;
     Clock::time_point earliest_retry{};
@@ -916,7 +954,8 @@ net::Awaitable<ProxyResult> ReverseProxy::tryEndpoint(
     context.proxy_outcome = outcomeName(result.error);
     if (result.error != ProxyError::DownstreamTimeout && result.error != ProxyError::Cancelled &&
         result.error != ProxyError::UnsupportedRequest &&
-        result.error != ProxyError::InvalidAuthority && result.error != ProxyError::LocalFailure) {
+        result.error != ProxyError::InvalidAuthority && result.error != ProxyError::InvalidUpload &&
+        result.error != ProxyError::LocalFailure) {
         const bool failed =
             result.error != ProxyError::None ||
             (state_->limits.count_5xx_as_health_failure && result.upstream_status / 100 == 5);
@@ -939,7 +978,7 @@ net::Awaitable<ProxyResult> ReverseProxy::tryEndpoint(
     }
     if (result.response.already_written)
         result.response.status_code = result.sent_status;
-    else if (result.error != ProxyError::None)
+    else if (result.error != ProxyError::None && result.error != ProxyError::InvalidUpload)
         result.response = makeProxyErrorResponse(result.error);
     co_return result;
 }

@@ -1,5 +1,6 @@
 #include "pulsegate/http/http_server.h"
 
+#include <algorithm>
 #include <atomic>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/write.hpp>
@@ -17,37 +18,6 @@
 
 namespace pulsegate::http {
 namespace {
-
-HttpResponse makeErrorResponse(ParseResult result) {
-    HttpResponse response;
-    response.close_connection = true;
-    switch (result) {
-        case ParseResult::BadRequest:
-            response.status_code = 400;
-            response.reason = "Bad Request";
-            response.body = "bad request\n";
-            break;
-        case ParseResult::HeaderTooLarge:
-            response.status_code = 431;
-            response.reason = "Request Header Fields Too Large";
-            response.body = "request header fields too large\n";
-            break;
-        case ParseResult::BodyTooLarge:
-            response.status_code = 413;
-            response.reason = "Content Too Large";
-            response.body = "request body too large\n";
-            break;
-        case ParseResult::UnsupportedTransferEncoding:
-            response.status_code = 501;
-            response.reason = "Not Implemented";
-            response.body = "transfer encoding is not supported\n";
-            break;
-        case ParseResult::NeedMore:
-        case ParseResult::Complete:
-            throw std::logic_error("cannot convert a non-error parse result to a response");
-    }
-    return response;
-}
 
 void logCoroutineFailure(std::string_view operation, std::exception_ptr error) {
     try {
@@ -296,7 +266,6 @@ net::Awaitable<void> HttpSession::run() {
         const auto request_started = std::chrono::steady_clock::now();
         const auto method = methodName(request->method);
         const auto target = safeTarget(request->target);
-        const auto bytes_in = request->body.size();
         response_bytes_ = 0;
         net::ErrorCode endpoint_error;
         const auto peer = transport_.socket().remote_endpoint(endpoint_error);
@@ -339,6 +308,13 @@ net::Awaitable<void> HttpSession::run() {
             .observability = observability_,
             .quota_cancel = quota_cancel_.slot(),
             .downstream_tls = transport_.usesTls()};
+        IncomingBody upload;
+        if (parser_.readingBody()) {
+            if (!parser_.chunked()) upload.length = parser_.fixedLength();
+            upload.read = [this](std::string& out) { return readBodyPiece(out); };
+            upload.cancel = [this] { closeInExecutor(StopReason::BodyTimeout); };
+            context.upload = &upload;
+        }
         HttpResponse response;
         try {
             response = co_await router_->handle(context, std::move(*request));
@@ -349,6 +325,10 @@ net::Awaitable<void> HttpSession::run() {
             throw;
         }
         current_proxy_.reset();
+        // Admission or upstream failure can finish before the client has sent
+        // its body. Those unread bytes must never become another request.
+        if (parser_.state() != ParseState::Complete) response.close_connection = true;
+        if (state_ == SessionState::Closed) break;
         if (response.abort_stream) graceful_tls_close_ = false;
         if (!response.already_written) {
             co_await writeResponse(response, head_request);
@@ -362,7 +342,7 @@ net::Awaitable<void> HttpSession::run() {
                                                  .target = target,
                                                  .status = response.status_code,
                                                  .duration = duration,
-                                                 .bytes_in = bytes_in,
+                                                 .bytes_in = parser_.decodedBytes(),
                                                  .bytes_out = response_bytes_,
                                                  .upstream = std::move(context.upstream),
                                                  .outcome = std::move(context.proxy_outcome)})) {
@@ -393,47 +373,92 @@ net::Awaitable<void> HttpSession::run() {
 }
 
 net::Awaitable<std::optional<HttpRequest>> HttpSession::readRequest() {
+    std::string unused;
+    bool buffered = false;
+    send_continue_ = false;
     for (;;) {
-        const auto result = parser_.parse(input_);
-        if (result == ParseResult::Complete) {
-            co_return parser_.takeRequest();
+        const auto result = buffered ? parser_.parse(input_) : parser_.next(input_, unused, 1);
+        if (result == ParseResult::HeadersReady) {
+            if (!parser_.readingBody()) co_return parser_.takeRequest();
+            // Small fixed bodies keep the existing single-write proxy path.
+            if (parser_.chunked() || parser_.fixedLength() > IncomingBody::kSliceBytes ||
+                parser_.expectsContinue()) {
+                send_continue_ = parser_.expectsContinue();
+                co_return parser_.takeHeaders();
+            }
+            buffered = true;
+            continue;
         }
+        if (result == ParseResult::Complete) co_return parser_.takeRequest();
         if (result != ParseResult::NeedMore) {
             stop_reason_ = StopReason::ProtocolError;
             co_await writeParserError(result);
             co_return std::nullopt;
         }
-
-        auto writable = input_.prepare(limits_.read_chunk_bytes);
-        armReadDeadline();
-        reading_ = true;
-        const auto cleanup = runtime::makeScopeExit([this] {
-            reading_ = false;
-            deadline_->disarm();
-        });
-
-        net::ErrorCode error;
-        const auto count = co_await transport_.readSome(
-            net::asio::buffer(writable.data(), writable.size()), error);
-        if (error) {
-            // Only close_notify maps to a clean TLS EOF. A raw FIN, reset, or
-            // other TLS failure must not turn a partial request into success.
-            if (transport_.usesTls() && error != net::asio::error::eof) {
-                graceful_tls_close_ = false;
-                if (stop_reason_ == StopReason::None) stop_reason_ = StopReason::TlsTransportError;
-            } else if (stop_reason_ == StopReason::None) {
-                stop_reason_ = StopReason::PeerClosed;
-            }
-            co_return std::nullopt;
-        }
-        if (count == 0) {
-            if (stop_reason_ == StopReason::None) {
-                stop_reason_ = StopReason::PeerClosed;
-            }
-            co_return std::nullopt;
-        }
-        input_.commit(count);
+        if (!co_await readMore()) co_return std::nullopt;
     }
+}
+
+net::Awaitable<ParseResult> HttpSession::readBodyPiece(std::string& out) {
+    out.clear();
+    for (;;) {
+        const auto result = parser_.next(input_, out, IncomingBody::kSliceBytes - out.size());
+        if (result == ParseResult::BodyReady) {
+            if (out.size() == IncomingBody::kSliceBytes || !input_.readableBytes())
+                co_return result;
+            continue;
+        }
+        if (result != ParseResult::NeedMore) {
+            if (result == ParseResult::Complete && !out.empty()) co_return ParseResult::BodyReady;
+            if (result != ParseResult::Complete && stop_reason_ == StopReason::None)
+                stop_reason_ = StopReason::ProtocolError;
+            co_return result;
+        }
+        // Never wait for more input before writing a decoded prefix already in hand.
+        if (!out.empty()) co_return ParseResult::BodyReady;
+        if (send_continue_) {
+            send_continue_ = false;
+            armReadDeadline();
+            net::ErrorCode error;
+            constexpr std::string_view ack{"HTTP/1.1 100 Continue\r\n\r\n"};
+            co_await transport_.writeAll(net::asio::buffer(ack), error);
+            deadline_->disarm();
+            if (error) {
+                closeInExecutor(StopReason::PeerClosed);
+                co_return ParseResult::BadRequest;
+            }
+        }
+        if (!co_await readMore()) co_return ParseResult::BadRequest;
+    }
+}
+
+net::Awaitable<bool> HttpSession::readMore() {
+    const auto room = limits_.max_buffer_bytes - input_.readableBytes();
+    const auto n = std::min(limits_.read_chunk_bytes, room);
+    if (n == 0) {
+        closeInExecutor(StopReason::ResourceLimit);
+        co_return false;
+    }
+    auto writable = input_.prepare(n).first(n);
+    armReadDeadline();
+    reading_ = true;
+    const auto cleanup = runtime::makeScopeExit([this] {
+        reading_ = false;
+        deadline_->disarm();
+    });
+    net::ErrorCode error;
+    const auto count = co_await transport_.readSome(net::asio::buffer(writable.data(), n), error);
+    input_.commit(count);
+    if (error || count == 0) {
+        if (transport_.usesTls() && error != net::asio::error::eof) {
+            graceful_tls_close_ = false;
+            closeInExecutor(StopReason::TlsTransportError);
+        } else if (stop_reason_ == StopReason::None) {
+            stop_reason_ = StopReason::PeerClosed;
+        }
+        co_return false;
+    }
+    co_return true;
 }
 
 net::Awaitable<void> HttpSession::writeResponse(const HttpResponse& response, bool head_request) {
@@ -468,13 +493,13 @@ net::Awaitable<bool> HttpSession::writeDownstream(std::string bytes) {
 }
 
 net::Awaitable<void> HttpSession::writeParserError(ParseResult result) {
-    co_await writeResponse(makeErrorResponse(result), false);
+    co_await writeResponse(makeRequestError(result), false);
 }
 
 void HttpSession::armReadDeadline() {
     StopReason reason = StopReason::HeaderTimeout;
     auto timeout = limits_.header_timeout;
-    if (parser_.state() == ParseState::Body) {
+    if (parser_.readingBody()) {
         reason = StopReason::BodyTimeout;
         timeout = limits_.body_timeout;
     } else if (served_request_ && parser_.state() == ParseState::RequestLine &&

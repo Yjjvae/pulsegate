@@ -31,6 +31,7 @@
 | T0/T1 小响应延迟方向、T2 历史候选的正确性与响应大小取舍；后续 NODELAY+B16 合入及适用边界 | [T2 历史报告](benchmarks/t2-downstream-nodelay.md) · [PR #70](https://github.com/Yjjvae/pulsegate/pull/70) |
 | T3.0 连接驻留、活跃请求边界和建连/熔断故障定位（有限结论） | [T3.0 容量摸底](benchmarks/t3-capacity-profile.md) |
 | T3.1 保持 chunked 格式，仅改为分段写入，能否降低单位 CPU 成本？ | [4 核同机对照：未达到采用门槛](benchmarks/t31-scatter-gather.md) |
+| T3.2 保留严格校验的 Content-Length 是否优于重新分块？ | [4 核同机对照：小响应目标达到，1 MiB CPU 目标未达](benchmarks/t32-content-length.md) |
 | 下游 HTTPS 终止、TLS 1.2/1.3 协议正确性与长短连接性能成本 | [4 核同机 HTTPS 基线](benchmarks/https-termination-baseline.md) |
 | P7.2 真实 Kubernetes 双节点容量与长空闲 stale TCP 修复（限定范围通过） | [P7.2 实证报告](benchmarks/p72-kubernetes-capacity.md) |
 | P7.3 双节点共享 Redis 配额能否跨网关生命周期保持、Redis 不可达时如何处理 | [P7.3 正确性验收](benchmarks/p73-kubernetes-redis-quota.md) |

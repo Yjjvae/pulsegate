@@ -215,6 +215,23 @@ net::Awaitable<HttpResponse> Router::handle(RequestContext& context, HttpRequest
                                             "shared rate limiter unavailable\n");
         } else {
             try {
+                // Existing application handlers retain their owned complete body.
+                // Only the configured proxy opts into pull-based streaming.
+                if (context.upload && !iterator->streams_request_body) {
+                    for (;;) {
+                        std::string part;
+                        const auto result = co_await context.upload->read(part);
+                        if (result == ParseResult::Complete) break;
+                        if (result != ParseResult::BodyReady) {
+                            auto error = makeRequestError(result);
+                            error.headers.set("X-Request-Id", context.request_id);
+                            co_return error;
+                        }
+                        request.body.append(part);
+                    }
+                    request.headers.set("Content-Length", std::to_string(request.body.size()));
+                    context.upload = nullptr;
+                }
                 response = co_await iterator->handler(context, std::move(request));
             } catch (...) {
                 response = makeError(500, "Internal Server Error", "internal server error\n");
