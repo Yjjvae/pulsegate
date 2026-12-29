@@ -42,6 +42,8 @@ HttpResponse makeErrorResponse(ParseResult result) {
             response.reason = "Not Implemented";
             response.body = "transfer encoding is not supported\n";
             break;
+        case ParseResult::HeadersReady:
+        case ParseResult::BodyReady:
         case ParseResult::NeedMore:
         case ParseResult::Complete:
             throw std::logic_error("cannot convert a non-error parse result to a response");
@@ -474,7 +476,7 @@ net::Awaitable<void> HttpSession::writeParserError(ParseResult result) {
 void HttpSession::armReadDeadline() {
     StopReason reason = StopReason::HeaderTimeout;
     auto timeout = limits_.header_timeout;
-    if (parser_.state() == ParseState::Body) {
+    if (parser_.readingBody()) {
         reason = StopReason::BodyTimeout;
         timeout = limits_.body_timeout;
     } else if (served_request_ && parser_.state() == ParseState::RequestLine &&

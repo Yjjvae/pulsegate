@@ -154,9 +154,127 @@ TEST(HttpParserTest, RejectsConflictingContentLength) {
 TEST(HttpParserTest, RejectsUnsupportedTransferEncoding) {
     Buffer input;
     HttpParser parser;
-    input.append("POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n");
+    input.append("POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n");
 
     EXPECT_EQ(parser.parse(input), ParseResult::UnsupportedTransferEncoding);
+}
+
+constexpr std::string_view kChunkedHead =
+    "POST /echo HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: ChUnKeD\r\nTrailer: Note\r\n\r\n";
+
+TEST(HttpParserTest, DecodesFragmentedChunksExtensionsAndDiscardsTrailers) {
+    Buffer in(2, 128);
+    HttpParser parser;
+    std::string wire(kChunkedHead);
+    wire += "3 ; flag ; ext = \"quoted\\\"value\"\r\n";
+    wire.append("a\0b", 3);
+    wire += "\r\n0002\r\ncd\r\n00\r\nNote: end\r\n\r\n";
+    for (std::size_t i = 0; i < wire.size(); ++i) {
+        in.append(std::string_view(wire).substr(i, 1));
+        EXPECT_EQ(parser.parse(in),
+                  i + 1 == wire.size() ? ParseResult::Complete : ParseResult::NeedMore);
+    }
+    const auto request = parser.takeRequest();
+    EXPECT_EQ(request.body, std::string("a\0bcd", 5));
+    EXPECT_EQ(request.headers.get("content-length"), "5");
+    for (auto name : {"transfer-encoding", "trailer", "note"})
+        EXPECT_FALSE(request.headers.contains(name));
+}
+
+TEST(HttpParserTest, ChunkTerminatorLeavesFollowingRequestUntouched) {
+    Buffer in;
+    HttpParser parser;
+    in.append(kChunkedHead);
+    in.append("0\r\n\r\n");
+    in.append(kValidGet);
+    ASSERT_EQ(parser.parse(in), ParseResult::Complete);
+    EXPECT_TRUE(parser.request().body.empty());
+    EXPECT_EQ(in.readableView(), kValidGet);
+    parser.reset();
+    EXPECT_EQ(parser.parse(in), ParseResult::Complete);
+}
+
+TEST(HttpParserTest, YieldsAtMostTheRequestedBodySliceForBothFramings) {
+    for (bool chunks : {false, true}) {
+        Buffer in;
+        HttpParser parser;
+        if (chunks) {
+            in.append(kChunkedHead);
+            in.append("5\r\nhello\r\n0\r\n\r\n");
+        } else
+            in.append("POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\n\r\nhello");
+        std::string output;
+        ASSERT_EQ(parser.next(in, output, 2), ParseResult::HeadersReady);
+        EXPECT_TRUE(output.empty());
+        for (const auto expected : {"he", "ll", "o"}) {
+            output.clear();
+            ASSERT_EQ(parser.next(in, output, 2), ParseResult::BodyReady);
+            EXPECT_EQ(output, expected);
+        }
+        EXPECT_EQ(parser.next(in, output, 2), ParseResult::Complete);
+    }
+}
+
+TEST(HttpParserTest, RejectsAmbiguousOrUnsupportedBodyFraming) {
+    for (auto head :
+         {"Content-Length: 2\r\nTransfer-Encoding: chunked", "Transfer-Encoding: chunked, gzip",
+          "Transfer-Encoding: chunked, chunked", "Transfer-Encoding: gzip",
+          "Transfer-Encoding: chunked; level=1", "Transfer-Encoding: chunked,"}) {
+        Buffer in;
+        HttpParser parser;
+        in.append("POST / HTTP/1.1\r\nHost: local\r\n");
+        in.append(head);
+        in.append("\r\n\r\n");
+        EXPECT_EQ(parser.parse(in), ParseResult::BadRequest);
+    }
+    Buffer in;
+    HttpParser parser;
+    in.append("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n");
+    EXPECT_EQ(parser.parse(in), ParseResult::BadRequest);
+}
+
+TEST(HttpParserTest, EnforcesSyntaxAndBoundsBeforeNextBodyRead) {
+    HttpParserLimits limits;
+    limits.max_body_bytes = 5;
+    for (const auto& [suffix, expected] :
+         std::initializer_list<std::pair<std::string_view, ParseResult>>{
+             {"6\r\n", ParseResult::BodyTooLarge},
+             {"4\r\nabcd\r\n2\r\n", ParseResult::BodyTooLarge},
+             {"ffffffffffffffffffff\r\n", ParseResult::BodyTooLarge},
+             {"1;foo=\"bad\r\n", ParseResult::BadRequest},
+             {"1;=x\r\n", ParseResult::BadRequest},
+             {"1\r\naxx", ParseResult::BadRequest},
+             {"0\r\nnot-a-field\r\n", ParseResult::BadRequest},
+             {"0\r\nContent-Length: 0\r\n", ParseResult::BadRequest}}) {
+        Buffer in;
+        HttpParser parser(limits);
+        in.append(kChunkedHead);
+        in.append(suffix);
+        EXPECT_EQ(parser.parse(in), expected);
+        EXPECT_EQ(parser.parse(in), expected);
+    }
+    limits.max_header_line_bytes = 32;
+    Buffer in;
+    HttpParser parser(limits);
+    in.append(kChunkedHead);
+    in.append("1;" + std::string(35, 'x'));
+    EXPECT_EQ(parser.parse(in), ParseResult::HeaderTooLarge);
+}
+
+TEST(HttpParserTest, BoundsMetadataAcrossFragmentsAndTrailers) {
+    HttpParserLimits limits;
+    limits.max_header_bytes = 96;
+    limits.max_header_count = 3;
+    auto parse = [&](std::string_view suffix) {
+        Buffer in;
+        HttpParser p(limits);
+        in.append(kChunkedHead);
+        in.append(suffix);
+        return p.parse(in);
+    };
+    EXPECT_EQ(parse("0\r\nOne: 1\r\n\r\n"), ParseResult::HeaderTooLarge);
+    std::string line = "1;" + std::string(58, 'a') + "\r\nx\r\n";
+    EXPECT_EQ(parse(line + line), ParseResult::HeaderTooLarge);
 }
 
 TEST(HttpParserTest, PreservesPipelinedBytesForTheNextRequest) {

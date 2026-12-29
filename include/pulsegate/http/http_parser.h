@@ -18,10 +18,22 @@ struct HttpParserLimits {
     std::size_t max_body_bytes{1024 * 1024};
 };
 
-enum class ParseState { RequestLine, Headers, Body, Complete, Error };
+enum class ParseState {
+    RequestLine,
+    Headers,
+    Body,
+    ChunkSize,
+    ChunkData,
+    ChunkEnd,
+    Trailers,
+    Complete,
+    Error
+};
 
 enum class ParseResult {
     NeedMore,
+    HeadersReady,
+    BodyReady,
     Complete,
     BadRequest,
     HeaderTooLarge,
@@ -33,7 +45,22 @@ class HttpParser {
    public:
     explicit HttpParser(HttpParserLimits limits = {});
 
+    // next() yields validated headers once, then decoded body slices of at most
+    // max_piece bytes. No transport ownership and no read ahead past this message.
+    ParseResult next(net::Buffer& input, std::string& body, std::size_t max_piece);
+    // Buffered adapter for local handlers and existing consumers.
     ParseResult parse(net::Buffer& input);
+    [[nodiscard]] bool readingBody() const noexcept;
+    [[nodiscard]] bool chunked() const noexcept {
+        return chunked_;
+    }
+    [[nodiscard]] std::size_t fixedLength() const noexcept {
+        return expected_body_bytes_;
+    }
+    [[nodiscard]] std::size_t decodedBytes() const noexcept {
+        return decoded_bytes_;
+    }
+
     [[nodiscard]] const HttpRequest& request() const noexcept;
     [[nodiscard]] ParseState state() const noexcept;
     HttpRequest takeRequest();
@@ -49,6 +76,10 @@ class HttpParser {
     ParseState state_{ParseState::RequestLine};
     HttpRequest request_;
     std::size_t expected_body_bytes_{0};
+    std::size_t decoded_bytes_{0};
+    std::size_t chunk_remaining_{0};
+    std::size_t chunk_metadata_bytes_{0};
+    bool chunked_{false};
     std::size_t header_bytes_{0};
     std::size_t header_count_{0};
     ParseResult error_result_{ParseResult::BadRequest};
